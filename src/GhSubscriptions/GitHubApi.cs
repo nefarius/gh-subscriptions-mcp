@@ -1,0 +1,229 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+
+namespace GhSubscriptions;
+
+public sealed class GitHubRequestException : Exception
+{
+    public GitHubRequestException(int status, string message)
+        : base(message)
+    {
+        Status = status;
+    }
+
+    public int Status { get; }
+}
+
+public sealed class GitHubNotFoundException : Exception
+{
+    public GitHubNotFoundException(string url)
+        : base($"GitHub resource was not found: {url}")
+    {
+    }
+}
+
+public sealed class GitHubRateLimitException : Exception
+{
+    public GitHubRateLimitException(DateTimeOffset retryAt, string message)
+        : base(message)
+    {
+        RetryAt = retryAt;
+    }
+
+    public DateTimeOffset RetryAt { get; }
+}
+
+public interface IGitHubApi
+{
+    Task<PullFetch> GetPullAsync(string repo, int number, CancellationToken cancellationToken);
+
+    Task<CiFetch> GetCiAsync(string repo, string branch, CancellationToken cancellationToken);
+}
+
+public sealed class ConditionalGet
+{
+    private readonly HttpClient _http;
+    private readonly TokenProvider? _tokens;
+    private readonly Dictionary<string, (string Etag, string Body)> _cache = new(StringComparer.Ordinal);
+
+    public ConditionalGet(HttpClient http, TokenProvider? tokens = null)
+    {
+        _http = http;
+        _tokens = tokens;
+    }
+
+    public async Task<ConditionalBody> GetAsync(string url, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.UserAgent.ParseAdd("ghsub/0.1");
+            request.Headers.Accept.ParseAdd("application/vnd.github+json");
+            request.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
+            if (_tokens is not null)
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _tokens.GetToken(refresh: false));
+            }
+
+            if (_cache.TryGetValue(url, out var cached))
+            {
+                request.Headers.TryAddWithoutValidation("If-None-Match", cached.Etag);
+            }
+
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            if (response.StatusCode == HttpStatusCode.Unauthorized && attempt == 1 && _tokens is not null)
+            {
+                _tokens.Invalidate();
+                continue;
+            }
+
+            if (response.StatusCode == HttpStatusCode.NotModified)
+            {
+                if (!_cache.TryGetValue(url, out cached))
+                {
+                    throw new GitHubRequestException(304, "GitHub returned 304 without a cached body.");
+                }
+
+                return new ConditionalBody(true, cached.Body);
+            }
+
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                throw new GitHubNotFoundException(url);
+            }
+
+            if ((int)response.StatusCode is 403 or 429 && body.Contains("rate limit", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new GitHubRateLimitException(RetryAt(response), "GitHub rate limit reached.");
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new GitHubRequestException((int)response.StatusCode, Rules.OneLine(body, 300));
+            }
+
+            var etag = response.Headers.ETag?.Tag;
+            if (!string.IsNullOrEmpty(etag))
+            {
+                _cache[url] = (etag, body);
+            }
+
+            return new ConditionalBody(false, body);
+        }
+
+        throw new GitHubRequestException(401, "GitHub rejected the token.");
+    }
+
+    private static DateTimeOffset RetryAt(HttpResponseMessage response)
+    {
+        if (response.Headers.TryGetValues("Retry-After", out var retry)
+            && int.TryParse(retry.FirstOrDefault(), out var seconds))
+        {
+            return DateTimeOffset.UtcNow.AddSeconds(Math.Clamp(seconds, 1, 3600));
+        }
+
+        if (response.Headers.TryGetValues("X-RateLimit-Reset", out var reset)
+            && long.TryParse(reset.FirstOrDefault(), out var unix))
+        {
+            return DateTimeOffset.FromUnixTimeSeconds(unix);
+        }
+
+        return DateTimeOffset.UtcNow.AddMinutes(1);
+    }
+}
+
+public sealed class GitHubApi : IGitHubApi
+{
+    private readonly ConditionalGet _get;
+
+    public GitHubApi(HttpClient http, TokenProvider? tokens = null)
+        : this(new ConditionalGet(http, tokens))
+    {
+    }
+
+    public GitHubApi(ConditionalGet get) => _get = get;
+
+    public async Task<PullFetch> GetPullAsync(string repo, int number, CancellationToken cancellationToken)
+    {
+        var root = RepoRoot(repo);
+        var pull = await _get.GetAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}", cancellationToken);
+        var comments = await _get.GetAsync($"{root}/issues/{number.ToString(CultureInfo.InvariantCulture)}/comments?per_page=100&sort=created&direction=desc", cancellationToken);
+        var reviews = await _get.GetAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}/reviews?per_page=100", cancellationToken);
+        var reviewComments = await _get.GetAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}/comments?per_page=100&sort=created&direction=desc", cancellationToken);
+        var parsed = Require(pull.Body, AppJsonContext.Default.GhPull);
+        var observation = new PrObservation(
+            parsed.State ?? "open",
+            parsed.Merged,
+            parsed.Head?.Sha ?? "",
+            parsed.Title ?? "",
+            parsed.HtmlUrl ?? "",
+            Map(Require(comments.Body, AppJsonContext.Default.ListGhComment)),
+            Map(Require(reviews.Body, AppJsonContext.Default.ListGhReview)),
+            Map(Require(reviewComments.Body, AppJsonContext.Default.ListGhReviewComment)));
+        var changed = !pull.NotModified || !comments.NotModified || !reviews.NotModified || !reviewComments.NotModified;
+        return new PullFetch(observation, changed);
+    }
+
+    public async Task<CiFetch> GetCiAsync(string repo, string branch, CancellationToken cancellationToken)
+    {
+        var root = RepoRoot(repo);
+        var repoBody = await _get.GetAsync(root, cancellationToken);
+        var branchBody = await _get.GetAsync($"{root}/branches/{EncodeBranch(branch)}", cancellationToken);
+        var parsedRepo = Require(repoBody.Body, AppJsonContext.Default.GhRepo);
+        var parsedBranch = Require(branchBody.Body, AppJsonContext.Default.GhBranch);
+        var sha = parsedBranch.Commit?.Sha ?? "";
+        var checks = sha.Length == 0
+            ? new ConditionalBody(false, """{"check_runs":[]}""")
+            : await _get.GetAsync($"{root}/commits/{Uri.EscapeDataString(sha)}/check-runs?per_page=100", cancellationToken);
+        var status = sha.Length == 0
+            ? new ConditionalBody(false, """{"statuses":[]}""")
+            : await _get.GetAsync($"{root}/commits/{Uri.EscapeDataString(sha)}/status", cancellationToken);
+        var checkRuns = Require(checks.Body, AppJsonContext.Default.GhCheckRuns).CheckRuns ?? [];
+        var statuses = Require(status.Body, AppJsonContext.Default.GhCommitStatus).Statuses ?? [];
+        var combined = new List<CiCheck>(checkRuns.Count + statuses.Count);
+        foreach (var run in checkRuns)
+        {
+            var terminal = string.Equals(run.Status, "completed", StringComparison.OrdinalIgnoreCase);
+            combined.Add(new CiCheck(run.Name ?? "check", terminal, terminal && CiMachine.IsFailedConclusion(run.Conclusion), run.HtmlUrl));
+        }
+
+        foreach (var item in statuses)
+        {
+            var state = item.State ?? "pending";
+            var terminal = state is "success" or "failure" or "error";
+            combined.Add(new CiCheck(item.Context ?? "status", terminal, state is "failure" or "error", item.TargetUrl));
+        }
+
+        var changed = !repoBody.NotModified || !branchBody.NotModified || !checks.NotModified || !status.NotModified;
+        return new CiFetch(
+            new CiObservation(sha, branch, parsedRepo.DefaultBranch ?? "", combined),
+            changed);
+    }
+
+    private static string RepoRoot(string repo)
+    {
+        var slash = repo.IndexOf('/');
+        var owner = Uri.EscapeDataString(repo[..slash]);
+        var name = Uri.EscapeDataString(repo[(slash + 1)..]);
+        return $"https://api.github.com/repos/{owner}/{name}";
+    }
+
+    private static string EncodeBranch(string branch) =>
+        string.Join('/', branch.Split('/').Select(Uri.EscapeDataString));
+
+    private static T Require<T>(string json, JsonTypeInfo<T> info) =>
+        JsonSerializer.Deserialize(json, info) ?? throw new GitHubRequestException(200, "Empty GitHub response.");
+
+    private static IReadOnlyList<PrComment> Map(List<GhComment> comments) =>
+        comments.Select(item => new PrComment(item.Id, item.User?.Login, item.HtmlUrl, item.Body)).ToArray();
+
+    private static IReadOnlyList<PrReview> Map(List<GhReview> reviews) =>
+        reviews.Select(item => new PrReview(item.Id, item.User?.Login, item.HtmlUrl, item.State, item.Body)).ToArray();
+
+    private static IReadOnlyList<PrReviewComment> Map(List<GhReviewComment> comments) =>
+        comments.Select(item => new PrReviewComment(item.Id, item.User?.Login, item.HtmlUrl, item.Body, item.Path, item.Line)).ToArray();
+}

@@ -1,0 +1,127 @@
+# ghsub
+
+Local GitHub pull request and CI subscriptions for Cursor and Grok Build agents on Windows and Linux.
+
+## About
+
+`cursor-subscriptions` is missing from local agents in the current Grok Build Agents window. `ghsub` is a single-file NativeAOT tool that polls GitHub for one session and wakes that chat through a monitored shell.
+
+The MCP server stores subscriptions and appends events. `ghsub watch` prints one line per event. The agent host turns that line into a new turn.
+
+## Features
+
+- `subscribe_github_pr` for new comments, reviews, review comments, and merge or close transitions
+- `subscribe_github_ci` for a terminal check-run and commit-status result on one branch
+- `list_subscriptions`, `unsubscribe`, and `read_events`
+- ETag polling, so an unchanged GitHub response does not spend a rate-limit request
+- One `watch` process per session on Windows and Linux
+
+## Limitations
+
+- The wake process is a child of the chat. Restarting Cursor or Grok Build stops it. Subscriptions and unread events stay on disk. Start `ghsub watch` again after the restart.
+- Delivery is polled. The default interval is 20 seconds.
+- GitHub.com only. GitHub Enterprise Server is not supported.
+- Each poll reads at most 100 comments, 100 reviews, 100 review comments, and 100 check runs.
+- A success on a non-default branch is delivered for the first result and when CI recovers from a failure. Later green results on that subscription are not delivered.
+- A subscription to the repository default branch closes after one terminal result.
+- An already-open comment is not delivered. The first poll records the current ids.
+
+## Supported systems
+
+| Target | Publish RID | Host |
+| --- | --- | --- |
+| Linux x64 | `linux-x64` | glibc, kernel 3.2 or newer |
+| Windows x64 | `win-x64` | Windows x64 |
+
+Other architectures are not published or tested.
+
+## Requirements
+
+- .NET SDK 10.0.401 or a later 10.0 SDK. The project publishes with runtime 10.0.14.
+- GitHub credentials in `GITHUB_TOKEN`, `GH_TOKEN`, or an authenticated `gh` CLI.
+- Linux NativeAOT publish: `clang` and `zlib1g-dev`.
+- Windows NativeAOT publish: Visual Studio Build Tools with the C++ workload.
+
+## Install
+
+Publish the binary, then point Cursor at it.
+
+Linux:
+
+```bash
+sudo apt-get install -y clang zlib1g-dev
+dotnet publish src/GhSubscriptions/GhSubscriptions.csproj -c Release -r linux-x64 --self-contained true -o artifacts/linux-x64
+```
+
+Windows, from a Developer shell that has the C++ tools:
+
+```powershell
+dotnet publish src/GhSubscriptions/GhSubscriptions.csproj -c Release -r win-x64 --self-contained true -o artifacts/win-x64
+```
+
+Add this server to `~/.cursor/mcp.json` on Linux. Use the published `ghsub.exe` path on Windows.
+
+```json
+{
+  "mcpServers": {
+    "gh-subscriptions": {
+      "command": "/absolute/path/artifacts/linux-x64/ghsub",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Reload MCP servers after saving the file.
+
+Copy the agent skill so a local chat uses this server when `cursor-subscriptions` is absent:
+
+```bash
+mkdir -p ~/.cursor/skills/github-subscriptions
+cp skill/github-subscriptions/SKILL.md ~/.cursor/skills/github-subscriptions/SKILL.md
+```
+
+Check the token without printing it:
+
+```bash
+./artifacts/linux-x64/ghsub doctor
+./artifacts/linux-x64/ghsub status
+```
+
+State is stored in `%LOCALAPPDATA%\ghsub` on Windows and in `$XDG_STATE_HOME/ghsub` or `~/.local/state/ghsub` on Linux. `GHSUB_STATE_DIR` overrides that directory. `GHSUB_POLL_SECONDS` sets the default interval from 5 to 3600. The default is 20.
+
+## Build
+
+From a clean tree, with the SDK selected by `global.json`:
+
+```bash
+dotnet test GhSubscriptions.slnx -c Release
+dotnet publish src/GhSubscriptions/GhSubscriptions.csproj -c Release -r linux-x64 --self-contained true -o artifacts/linux-x64
+```
+
+CI runs the same test command on `ubuntu-latest` and `windows-latest`, and publishes `linux-x64` and `win-x64`.
+
+## Commands
+
+```text
+ghsub mcp
+ghsub watch --session <id>
+ghsub status
+ghsub doctor
+```
+
+`ghsub mcp` speaks newline-delimited JSON-RPC and Content-Length framing. Logs go to stderr. `ghsub watch` prints:
+
+```text
+GHSUB_EVENT <sessionId> {"id":"...","subscriptionId":"...","kind":"...","summary":"..."}
+```
+
+It exits 0 when that session has no active subscription, and when another watcher already owns the session.
+
+## Support
+
+This is a local tool. The issue tracker is for defects in `ghsub`, not for GitHub or Cursor outages.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

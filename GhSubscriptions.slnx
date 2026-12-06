@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/GhSubscriptions/GhSubscriptions.csproj" />
+  <Project Path="tests/GhSubscriptions.Tests/GhSubscriptions.Tests.csproj" />
+</Solution>

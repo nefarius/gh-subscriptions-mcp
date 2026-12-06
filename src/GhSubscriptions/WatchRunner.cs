@@ -1,0 +1,199 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+
+namespace GhSubscriptions;
+
+public static class WatchRunner
+{
+    private static readonly HashSet<string> HeldSessions = new(StringComparer.Ordinal);
+
+    public static async Task<int> RunAsync(
+        string stateRoot,
+        string sessionId,
+        TextWriter stdout,
+        TextWriter stderr,
+        TimeSpan pollInterval,
+        CancellationToken cancellationToken)
+    {
+        if (!Rules.IsSession(sessionId))
+        {
+            stderr.WriteLine("session id must be 3-64 letters, digits, '_' or '-'.");
+            return 2;
+        }
+
+        var store = new StateStore(stateRoot);
+        lock (HeldSessions)
+        {
+            if (!HeldSessions.Add(sessionId))
+            {
+                stderr.WriteLine("watcher already running");
+                return 0;
+            }
+        }
+
+        FileStream? lockStream = null;
+        try
+        {
+            try
+            {
+                lockStream = new FileStream(store.LockPath(sessionId), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                stderr.WriteLine("watcher already running");
+                return 0;
+            }
+
+            var eventsPath = store.EventsPath(sessionId);
+            var offsetPath = store.OffsetPath(sessionId);
+            var offset = File.Exists(offsetPath)
+                ? ReadOffset(offsetPath)
+                : File.Exists(eventsPath) ? new FileInfo(eventsPath).Length : 0;
+            WriteOffset(offsetPath, offset);
+
+            using var watcher = new FileSystemWatcher(Path.GetDirectoryName(eventsPath)!, Path.GetFileName(eventsPath))
+            {
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.LastWrite
+            };
+            using var signal = new SemaphoreSlim(0);
+            FileSystemEventHandler onChange = (_, _) =>
+            {
+                try
+                {
+                    signal.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The watcher is shutting down.
+                }
+            };
+            watcher.Changed += onChange;
+            watcher.Created += onChange;
+            watcher.EnableRaisingEvents = true;
+            using var registration = cancellationToken.Register(() =>
+            {
+                try
+                {
+                    signal.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The watcher is shutting down.
+                }
+            });
+
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                offset = Emit(eventsPath, offset, offsetPath, sessionId, stdout, stderr);
+                if (!store.HasActive(sessionId, DateTimeOffset.UtcNow))
+                {
+                    return 0;
+                }
+
+                try
+                {
+                    await signal.WaitAsync(pollInterval, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+
+            return 0;
+        }
+        finally
+        {
+            lockStream?.Dispose();
+            lock (HeldSessions)
+            {
+                HeldSessions.Remove(sessionId);
+            }
+        }
+    }
+
+    private static long Emit(
+        string eventsPath,
+        long offset,
+        string offsetPath,
+        string sessionId,
+        TextWriter stdout,
+        TextWriter stderr)
+    {
+        if (!File.Exists(eventsPath))
+        {
+            return offset;
+        }
+
+        using var stream = new FileStream(eventsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        if (stream.Length < offset)
+        {
+            offset = stream.Length;
+        }
+
+        if (stream.Length == offset)
+        {
+            return offset;
+        }
+
+        stream.Position = offset;
+        using var memory = new MemoryStream();
+        stream.CopyTo(memory);
+        var text = Encoding.UTF8.GetString(memory.ToArray());
+        var lastNewline = text.LastIndexOf('\n');
+        if (lastNewline < 0)
+        {
+            return offset;
+        }
+
+        var complete = text[..(lastNewline + 1)];
+        foreach (var raw in complete.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            try
+            {
+                var item = JsonSerializer.Deserialize(line, AppJsonContext.Default.StoredEvent);
+                if (item is null)
+                {
+                    continue;
+                }
+
+                var sentinel = JsonSerializer.Serialize(
+                    new Sentinel(item.Id, item.SubscriptionId, item.Kind, item.Summary),
+                    AppJsonContext.Default.Sentinel);
+                stdout.Write("GHSUB_EVENT ");
+                stdout.Write(sessionId);
+                stdout.Write(' ');
+                stdout.WriteLine(sentinel);
+            }
+            catch (JsonException ex)
+            {
+                stderr.WriteLine("ghsub: skipped malformed event: " + ex.Message);
+            }
+        }
+
+        stdout.Flush();
+        var next = offset + Encoding.UTF8.GetByteCount(complete);
+        WriteOffset(offsetPath, next);
+        return next;
+    }
+
+    private static long ReadOffset(string path)
+    {
+        var text = File.ReadAllText(path).Trim();
+        return long.TryParse(text, out var offset) && offset >= 0 ? offset : 0;
+    }
+
+    private static void WriteOffset(string path, long offset)
+    {
+        var temporary = path + ".tmp";
+        File.WriteAllText(temporary, offset.ToString(CultureInfo.InvariantCulture), new UTF8Encoding(false));
+        File.Move(temporary, path, overwrite: true);
+    }
+}
