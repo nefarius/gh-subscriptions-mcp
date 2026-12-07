@@ -37,6 +37,32 @@ public sealed class ProtocolTests
     }
 
     [Fact]
+    public async Task PartialUtf8BomStaysBufferedUntilItIsComplete()
+    {
+        var body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n";
+        var bytes = new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding.UTF8.GetBytes(body)).ToArray();
+        var reader = new McpFrameReader();
+        var messages = new List<string>();
+        await foreach (var message in reader.ReadAllAsync(new ChunkStream(bytes, 1), CancellationToken.None))
+        {
+            messages.Add(message);
+        }
+
+        Assert.Equal(body.Trim(), Assert.Single(messages));
+        Assert.Equal(McpFraming.Newline, reader.Framing);
+    }
+
+    [Fact]
+    public async Task NonObjectRequestIsInvalid()
+    {
+        var response = await McpDispatcher.HandleAsync("[1,2]", new FakeHost(), CancellationToken.None);
+
+        Assert.NotNull(response);
+        Assert.Contains("-32600", response, StringComparison.Ordinal);
+        Assert.Contains("\"id\":null", response, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ToolCallReturnsTheHostPayload()
     {
         var response = await McpDispatcher.HandleAsync(
@@ -80,7 +106,7 @@ public sealed class ProtocolTests
 
         public UnsubscribeResponse Unsubscribe(string subscriptionId) => new(true);
 
-        public string ReadEvents(string sessionId, bool acknowledge, int limit) => """{"sessionId":"ses_one","events":[]}""";
+        public string ReadEvents(string sessionId, bool acknowledge, int limit, IReadOnlyList<string>? acknowledgeIds = null) => """{"sessionId":"ses_one","events":[]}""";
     }
 
     private sealed class ChunkStream : Stream
@@ -190,6 +216,54 @@ public sealed class WatchTests
             Assert.Equal(0, code);
             Assert.Contains("evt_watch", stdout.ToString(), StringComparison.Ordinal);
             Assert.Contains("pr_comment", stdout.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task FirstWatchReadsEventsWrittenBeforeItStarts()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new StateStore(root);
+            store.AddOrGet(new StoredSubscription
+            {
+                Id = "sub_early",
+                SessionId = "ses_early",
+                Kind = "ci",
+                Repo = "acme/widget",
+                Branch = "master",
+                Status = "active",
+                CreatedAt = DateTimeOffset.UtcNow,
+                PollIntervalSeconds = 20
+            }, _ => false);
+            store.ApplyCi(
+                "sub_early",
+                null,
+                new CiStep(new CiCursor("sha", "success", "sha", true), [new PendingEvent("ci_success", "CI succeeded", "{}")], true, "default-branch"),
+                "master",
+                DateTimeOffset.UtcNow,
+                [new StoredEvent
+                {
+                    Id = "evt_early",
+                    SessionId = "ses_early",
+                    SubscriptionId = "sub_early",
+                    Kind = "ci_success",
+                    Summary = "CI succeeded",
+                    PayloadJson = "{}",
+                    CreatedAt = DateTimeOffset.UtcNow
+                }]);
+
+            var stdout = new StringWriter();
+            var code = await WatchRunner.RunAsync(root, "ses_early", stdout, new StringWriter(), TimeSpan.FromMilliseconds(20), CancellationToken.None);
+
+            Assert.Equal(0, code);
+            Assert.Contains("evt_early", stdout.ToString(), StringComparison.Ordinal);
+            Assert.True(long.Parse(File.ReadAllText(store.OffsetPath("ses_early")).Trim()) > 0);
         }
         finally
         {

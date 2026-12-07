@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -5,7 +6,7 @@ namespace GhSubscriptions;
 
 public sealed class StateStore
 {
-    private readonly object _gate = new();
+    private readonly Mutex _mutex;
     private readonly string _root;
     private readonly string _subscriptionPath;
     private readonly string _sessionDir;
@@ -16,6 +17,8 @@ public sealed class StateStore
         _sessionDir = Path.Combine(root, "sessions");
         _subscriptionPath = Path.Combine(root, "subscriptions.json");
         Directory.CreateDirectory(_sessionDir);
+        _mutex = CreateMutex(root);
+        WithLock(() => 0);
     }
 
     public string Root => _root;
@@ -30,39 +33,40 @@ public sealed class StateStore
 
     public StoredSubscription AddOrGet(StoredSubscription incoming, Func<StoredSubscription, bool> same)
     {
-        lock (_gate)
+        return WithLock(() =>
         {
             var state = Load();
-            var existing = state.Subscriptions.FirstOrDefault(item => item.Status == "active" && same(item));
+            var now = DateTimeOffset.UtcNow;
+            var existing = state.Subscriptions.FirstOrDefault(item =>
+                item.Status == "active"
+                && (item.ExpiresAt is null || item.ExpiresAt > now)
+                && same(item));
             if (existing is not null)
             {
                 return Clone(existing);
             }
 
             state.Subscriptions.Add(incoming);
-            Save(state);
+            Commit(state, []);
             return Clone(incoming);
-        }
+        });
     }
 
     public StoredSubscription? Find(string id)
     {
-        lock (_gate)
+        return WithLock(() =>
         {
             var found = Load().Subscriptions.FirstOrDefault(item => item.Id == id);
             return found is null ? null : Clone(found);
-        }
+        });
     }
 
     public IReadOnlyList<StoredSubscription> List(string? sessionId = null)
     {
-        lock (_gate)
-        {
-            return Load().Subscriptions
-                .Where(item => sessionId is null || item.SessionId == sessionId)
-                .Select(Clone)
-                .ToArray();
-        }
+        return WithLock(() => Load().Subscriptions
+            .Where(item => sessionId is null || item.SessionId == sessionId)
+            .Select(Clone)
+            .ToArray());
     }
 
     public IReadOnlyList<StoredSubscription> Due(DateTimeOffset now)
@@ -76,8 +80,10 @@ public sealed class StateStore
 
     public bool HasActive(string sessionId, DateTimeOffset now)
     {
-        return List(sessionId).Any(item =>
-            item.Status == "active" && (item.ExpiresAt is null || item.ExpiresAt > now));
+        return WithLock(() => Load().Subscriptions.Any(item =>
+            item.SessionId == sessionId
+            && item.Status == "active"
+            && (item.ExpiresAt is null || item.ExpiresAt > now)));
     }
 
     public bool Close(string id, string reason)
@@ -97,13 +103,13 @@ public sealed class StateStore
 
     public void ApplyPull(string id, DateTimeOffset? expectedLastPoll, PrStep step, DateTimeOffset now, IReadOnlyList<StoredEvent> events)
     {
-        lock (_gate)
+        WithLock(() =>
         {
             var state = Load();
             var item = state.Subscriptions.FirstOrDefault(candidate => candidate.Id == id);
             if (item is null || item.Status != "active" || item.LastPollAt != expectedLastPoll)
             {
-                return;
+                return 0;
             }
 
             item.BaselineCaptured = step.Cursor.BaselineCaptured;
@@ -122,25 +128,26 @@ public sealed class StateStore
                 item.CloseReason = step.CloseReason;
             }
 
-            Save(state);
-            AppendLocked(events);
-        }
+            Commit(state, events);
+            return 0;
+        });
     }
 
     public void ApplyCi(string id, DateTimeOffset? expectedLastPoll, CiStep step, string? defaultBranch, DateTimeOffset now, IReadOnlyList<StoredEvent> events)
     {
-        lock (_gate)
+        WithLock(() =>
         {
             var state = Load();
             var item = state.Subscriptions.FirstOrDefault(candidate => candidate.Id == id);
             if (item is null || item.Status != "active" || item.LastPollAt != expectedLastPoll)
             {
-                return;
+                return 0;
             }
 
             item.WatchingSha = step.Cursor.WatchingSha;
             item.LastDeliveredOutcome = step.Cursor.LastDeliveredOutcome;
             item.DeliveredSha = step.Cursor.DeliveredSha;
+            item.DefaultDelivered = step.Cursor.DefaultDelivered;
             item.DefaultBranch = defaultBranch;
             item.BaselineCaptured = true;
             item.LastPollAt = now;
@@ -152,9 +159,9 @@ public sealed class StateStore
                 item.CloseReason = step.CloseReason;
             }
 
-            Save(state);
-            AppendLocked(events);
-        }
+            Commit(state, events);
+            return 0;
+        });
     }
 
     public void NotePoll(string id, DateTimeOffset? expectedLastPoll, DateTimeOffset now, string? error, DateTimeOffset? deferUntil)
@@ -173,10 +180,24 @@ public sealed class StateStore
         });
     }
 
-    public IReadOnlyList<StoredEvent> ReadEvents(string sessionId, bool acknowledge, int limit)
+    public IReadOnlyList<StoredEvent> ReadEvents(string sessionId, bool acknowledge, int limit, IReadOnlyList<string>? acknowledgeIds = null)
     {
-        lock (_gate)
+        return WithLock(() =>
         {
+            if (acknowledgeIds is { Count: > 0 })
+            {
+                var prior = LoadAck(sessionId);
+                foreach (var id in acknowledgeIds)
+                {
+                    if (!prior.Ids.Contains(id))
+                    {
+                        prior.Ids.Add(id);
+                    }
+                }
+
+                SaveAck(sessionId, prior);
+            }
+
             var unread = UnreadLocked(sessionId).Take(limit).ToArray();
             if (acknowledge && unread.Length > 0)
             {
@@ -193,20 +214,17 @@ public sealed class StateStore
             }
 
             return unread;
-        }
+        });
     }
 
     public int UnreadCount(string sessionId, string subscriptionId)
     {
-        lock (_gate)
-        {
-            return UnreadLocked(sessionId).Count(item => item.SubscriptionId == subscriptionId);
-        }
+        return WithLock(() => UnreadLocked(sessionId).Count(item => item.SubscriptionId == subscriptionId));
     }
 
     private bool Update(string id, Func<StoredSubscription, bool> mutate)
     {
-        lock (_gate)
+        return WithLock(() =>
         {
             var state = Load();
             var item = state.Subscriptions.FirstOrDefault(candidate => candidate.Id == id);
@@ -215,8 +233,69 @@ public sealed class StateStore
                 return false;
             }
 
-            Save(state);
+            Commit(state, []);
             return true;
+        });
+    }
+
+    private void Commit(SubscriptionFile state, IReadOnlyList<StoredEvent> events)
+    {
+        var journalPath = Path.Combine(_root, "journal-" + DateTime.UtcNow.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N") + ".json");
+        var journal = new PendingCommit
+        {
+            State = state,
+            Events = events.ToList()
+        };
+        WriteAtomic(journalPath, JsonSerializer.Serialize(journal, AppJsonContext.Default.PendingCommit));
+        Publish(journal);
+        File.Delete(journalPath);
+    }
+
+    private void Publish(PendingCommit journal)
+    {
+        AppendMissing(journal.Events);
+        if (journal.State is not null)
+        {
+            WriteAtomic(_subscriptionPath, JsonSerializer.Serialize(journal.State, AppJsonContext.Default.SubscriptionFile));
+        }
+    }
+
+    private void Recover()
+    {
+        foreach (var path in Directory.EnumerateFiles(_root, "journal-*.json").OrderBy(Path.GetFileName, StringComparer.Ordinal))
+        {
+            PendingCommit? journal;
+            try
+            {
+                journal = JsonSerializer.Deserialize(File.ReadAllText(path), AppJsonContext.Default.PendingCommit);
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+
+            if (journal?.State is null)
+            {
+                continue;
+            }
+
+            Publish(journal);
+            File.Delete(path);
+        }
+    }
+
+    private void AppendMissing(IReadOnlyList<StoredEvent> events)
+    {
+        foreach (var group in events.GroupBy(item => item.SessionId))
+        {
+            var existing = ReadEventsLocked(group.Key).Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+            var fresh = group.Where(item => !existing.Contains(item.Id)).ToArray();
+            if (fresh.Length == 0)
+            {
+                continue;
+            }
+
+            AppendLocked(fresh);
         }
     }
 
@@ -225,12 +304,19 @@ public sealed class StateStore
         foreach (var group in events.GroupBy(item => item.SessionId))
         {
             var path = EventsPath(group.Key);
-            using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-            using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            foreach (var item in group)
+            using (var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
             {
-                writer.WriteLine(JsonSerializer.Serialize(item, AppJsonContext.Default.StoredEvent));
+                using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                foreach (var item in group)
+                {
+                    writer.WriteLine(JsonSerializer.Serialize(item, AppJsonContext.Default.StoredEvent));
+                }
+
+                writer.Flush();
+                stream.Flush(true);
             }
+
+            RestrictFile(path);
         }
     }
 
@@ -282,14 +368,6 @@ public sealed class StateStore
         return JsonSerializer.Deserialize(json, AppJsonContext.Default.SubscriptionFile) ?? new SubscriptionFile();
     }
 
-    private void Save(SubscriptionFile state)
-    {
-        var json = JsonSerializer.Serialize(state, AppJsonContext.Default.SubscriptionFile);
-        var temporary = _subscriptionPath + ".tmp";
-        File.WriteAllText(temporary, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        File.Move(temporary, _subscriptionPath, overwrite: true);
-    }
-
     private AckFile LoadAck(string sessionId)
     {
         var path = AckPath(sessionId);
@@ -303,9 +381,84 @@ public sealed class StateStore
 
     private void SaveAck(string sessionId, AckFile ack)
     {
-        var path = AckPath(sessionId);
-        var json = JsonSerializer.Serialize(ack, AppJsonContext.Default.AckFile);
-        File.WriteAllText(path, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        WriteAtomic(AckPath(sessionId), JsonSerializer.Serialize(ack, AppJsonContext.Default.AckFile));
+    }
+
+    private static void WriteAtomic(string path, string contents)
+    {
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            var bytes = encoding.GetBytes(contents);
+            stream.Write(bytes);
+            stream.Flush(true);
+        }
+
+        RestrictFile(temporary);
+        File.Move(temporary, path, overwrite: true);
+        RestrictFile(path);
+    }
+
+    private T WithLock<T>(Func<T> action)
+    {
+        Lock();
+        try
+        {
+            RestrictDirectory(_root);
+            RestrictDirectory(_sessionDir);
+            Recover();
+            return action();
+        }
+        finally
+        {
+            _mutex.ReleaseMutex();
+        }
+    }
+
+    private void Lock()
+    {
+        try
+        {
+            _mutex.WaitOne();
+        }
+        catch (AbandonedMutexException)
+        {
+        }
+    }
+
+    private static Mutex CreateMutex(string root)
+    {
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(root))));
+        return new Mutex(false, "ghsub-" + hash);
+    }
+
+    private static void RestrictDirectory(string path)
+    {
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+        {
+            return;
+        }
+
+        var owner = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        File.SetUnixFileMode(path, owner);
+        var mode = File.GetUnixFileMode(path);
+        var shared = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+            | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+        if ((mode & shared) != 0)
+        {
+            throw new InvalidOperationException("State directory is not private: " + path);
+        }
+    }
+
+    private static void RestrictFile(string path)
+    {
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS() || !File.Exists(path))
+        {
+            return;
+        }
+
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
     private static StoredSubscription Clone(StoredSubscription item) => new()
@@ -335,6 +488,7 @@ public sealed class StateStore
         WatchingSha = item.WatchingSha,
         LastDeliveredOutcome = item.LastDeliveredOutcome,
         DeliveredSha = item.DeliveredSha,
+        DefaultDelivered = item.DefaultDelivered,
         DefaultBranch = item.DefaultBranch
     };
 }

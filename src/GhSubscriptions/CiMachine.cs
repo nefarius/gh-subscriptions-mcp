@@ -13,6 +13,10 @@ public static class CiMachine
         }
 
         var failed = observation.Checks.Where(check => check.Failed).ToArray();
+        if (failed.Length == 0 && observation.Checks.Any(check => check.Inconclusive))
+        {
+            return new CiStep(cursor with { WatchingSha = observation.HeadSha }, [], false, null);
+        }
         var outcome = failed.Length > 0 ? "failure" : "success";
         var isDefault = string.Equals(observation.Branch, observation.DefaultBranch, StringComparison.Ordinal);
         var sameDelivery = string.Equals(cursor.DeliveredSha, observation.HeadSha, StringComparison.Ordinal)
@@ -20,7 +24,10 @@ public static class CiMachine
         bool deliver;
         if (isDefault)
         {
-            deliver = cursor.DeliveredSha is null;
+            // An earlier result on this branch, before it was the default, must not suppress the one-shot default delivery.
+            deliver = outcome == "failure"
+                ? !cursor.DefaultDelivered || !sameDelivery
+                : !cursor.DefaultDelivered;
         }
         else if (outcome == "failure")
         {
@@ -55,13 +62,25 @@ public static class CiMachine
         var next = new CiCursor(
             observation.HeadSha,
             deliver ? outcome : cursor.LastDeliveredOutcome,
-            deliver ? observation.HeadSha : cursor.DeliveredSha);
+            deliver ? observation.HeadSha : cursor.DeliveredSha,
+            cursor.DefaultDelivered || (isDefault && deliver));
         var close = isDefault && deliver;
         return new CiStep(next, events, close, close ? "default-branch" : null);
     }
 
     public static bool IsFailedConclusion(string? conclusion) =>
         conclusion is "failure" or "timed_out" or "action_required" or "startup_failure" or "error";
+
+    public static bool IsInconclusiveConclusion(string? conclusion) =>
+        conclusion is "cancelled" or "stale";
+
+    public static CiCheck FromConclusion(string name, string? status, string? conclusion, string? url)
+    {
+        var completed = string.Equals(status, "completed", StringComparison.OrdinalIgnoreCase);
+        var inconclusive = completed && IsInconclusiveConclusion(conclusion);
+        var failed = completed && IsFailedConclusion(conclusion);
+        return new CiCheck(name, completed, failed, url, inconclusive);
+    }
 
     private static bool IsTerminal(IReadOnlyList<CiCheck> checks) =>
         checks.Count > 0 && checks.All(check => check.Terminal);

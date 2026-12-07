@@ -109,10 +109,42 @@ public sealed class CiMachineTests
         Assert.Equal("default-branch", step.CloseReason);
     }
 
+    [Fact]
+    public void BecomingTheDefaultBranchDeliversTheTerminalResult()
+    {
+        var feature = CiMachine.Step(Cursor(), Observation("sha-a", [Check("build", "success")], "feature", "master"), "acme/widget");
+        var nowDefault = CiMachine.Step(feature.Cursor, Observation("sha-a", [Check("build", "success")], "feature", "feature"), "acme/widget");
+        var failed = CiMachine.Step(Cursor(), Observation("sha-b", [Check("build", "failure")], "topic", "master"), "acme/widget");
+        var failedOnDefault = CiMachine.Step(failed.Cursor, Observation("sha-b", [Check("build", "failure")], "topic", "topic"), "acme/widget");
+
+        Assert.False(feature.Close);
+        Assert.Equal("ci_success", Assert.Single(nowDefault.Events).Kind);
+        Assert.True(nowDefault.Close);
+        Assert.Equal("ci_failure", Assert.Single(failed.Events).Kind);
+        Assert.Equal("ci_failure", Assert.Single(failedOnDefault.Events).Kind);
+        Assert.True(failedOnDefault.Close);
+    }
+
+    [Fact]
+    public void CancelledAndStaleChecksDoNotSucceedOrCloseTheDefaultBranch()
+    {
+        var cancelled = CiMachine.Step(Cursor(), Observation("sha-a", [Check("build", "cancelled")], "master", "master"), "acme/widget");
+        var stale = CiMachine.Step(Cursor(), Observation("sha-a", [Check("build", "stale")], "master", "master"), "acme/widget");
+        var neutral = CiMachine.Step(Cursor(), Observation("sha-a", [Check("build", "neutral"), Check("lint", "skipped")]), "acme/widget");
+        var failedDespiteCancelled = CiMachine.Step(Cursor(), Observation("sha-a", [Check("build", "cancelled"), Check("lint", "failure")], "master", "master"), "acme/widget");
+
+        Assert.Empty(cancelled.Events);
+        Assert.False(cancelled.Close);
+        Assert.Empty(stale.Events);
+        Assert.False(stale.Close);
+        Assert.Equal("ci_success", Assert.Single(neutral.Events).Kind);
+        Assert.Equal("ci_failure", Assert.Single(failedDespiteCancelled.Events).Kind);
+    }
+
     private static CiCursor Cursor() => new(null, null, null);
 
     private static CiCheck Check(string name, string conclusion) =>
-        new(name, true, CiMachine.IsFailedConclusion(conclusion), "https://example.test/" + name);
+        CiMachine.FromConclusion(name, "completed", conclusion, "https://example.test/" + name);
 
     private static CiObservation Observation(
         string sha,
@@ -138,6 +170,65 @@ public sealed class GitHubApiTests
         Assert.False(second.Changed);
         Assert.Equal("Fan", second.Observation.Title);
         Assert.Equal(8, handler.Calls);
+    }
+
+    [Fact]
+    public async Task CommentAndReviewPagesFollowTheNextLink()
+    {
+        var handler = new PageHandler();
+        var api = new GitHubApi(new HttpClient(handler));
+
+        var first = await api.GetPullAsync("acme/widget", 3, CancellationToken.None);
+        var second = await api.GetPullAsync("acme/widget", 3, CancellationToken.None);
+
+        Assert.Equal([1L, 2L], first.Observation.Comments.Select(item => item.Id).ToArray());
+        Assert.Equal("one", first.Observation.Comments[0].Body);
+        Assert.Equal("two", first.Observation.Comments[1].Body);
+        Assert.True(first.Changed);
+        Assert.False(second.Changed);
+        Assert.Equal(2, handler.SecondPageCalls);
+        Assert.Equal(10, handler.Calls);
+    }
+
+    [Fact]
+    public async Task CommitStatusAggregateBlocksAPartialSuccess()
+    {
+        var pending = new StatusHandler
+        {
+            ChecksJson = """{"check_runs":[]}""",
+            StatusJson = """{"state":"pending","total_count":2,"statuses":[{"context":"ci","state":"success"}]}"""
+        };
+        var failure = new StatusHandler
+        {
+            ChecksJson = """{"check_runs":[]}""",
+            StatusJson = """{"state":"failure","total_count":2,"statuses":[{"context":"ci","state":"success"}]}"""
+        };
+        var checksOnly = new StatusHandler();
+        var cancelled = new StatusHandler
+        {
+            ChecksJson = """{"check_runs":[{"name":"build","status":"completed","conclusion":"cancelled"}]}""",
+            StatusJson = """{"state":"pending","statuses":[]}"""
+        };
+
+        var pendingStep = await Ci("acme/widget", pending);
+        var failureStep = await Ci("acme/widget", failure);
+        var checksStep = await Ci("acme/widget", checksOnly);
+        var cancelledStep = await Ci("acme/widget", cancelled);
+
+        Assert.Empty(pendingStep.Events);
+        Assert.False(pendingStep.Close);
+        Assert.Equal("ci_failure", Assert.Single(failureStep.Events).Kind);
+        Assert.Equal("ci_success", Assert.Single(checksStep.Events).Kind);
+        Assert.True(checksStep.Close);
+        Assert.Empty(cancelledStep.Events);
+        Assert.False(cancelledStep.Close);
+    }
+
+    private static async Task<CiStep> Ci(string repo, HttpMessageHandler handler)
+    {
+        var api = new GitHubApi(new HttpClient(handler));
+        var fetch = await api.GetCiAsync(repo, "master", CancellationToken.None);
+        return CiMachine.Step(new CiCursor(null, null, null), fetch.Observation, repo);
     }
 
     [Fact]
@@ -174,6 +265,88 @@ public sealed class GitHubApiTests
             };
             response.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"v1\"");
             return Task.FromResult(response);
+        }
+    }
+
+    private sealed class PageHandler : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+
+        public int SecondPageCalls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            var url = request.RequestUri?.AbsoluteUri ?? "";
+            if (url.Contains("page=2", StringComparison.Ordinal))
+            {
+                SecondPageCalls++;
+            }
+
+            if (request.Headers.IfNoneMatch.Count > 0)
+            {
+                var cached = new HttpResponseMessage(HttpStatusCode.NotModified);
+                if (url.Contains("/issues/", StringComparison.Ordinal) && !url.Contains("page=2", StringComparison.Ordinal))
+                {
+                    cached.Headers.TryAddWithoutValidation("Link", "<https://api.github.com/repos/acme/widget/issues/3/comments?per_page=100&page=2>; rel=\"next\"");
+                }
+
+                return Task.FromResult(cached);
+            }
+
+            var path = request.RequestUri?.AbsolutePath ?? "";
+            string body;
+            if (url.Contains("page=2", StringComparison.Ordinal))
+            {
+                body = """[{"id":2,"user":{"login":"octocat"},"body":"two"}]""";
+            }
+            else if (path.Contains("/issues/", StringComparison.Ordinal))
+            {
+                body = """[{"id":1,"user":{"login":"octocat"},"body":"one"}]""";
+            }
+            else if (path.Contains("comments", StringComparison.Ordinal) || path.EndsWith("/reviews", StringComparison.Ordinal))
+            {
+                body = "[]";
+            }
+            else
+            {
+                body = """{"state":"open","merged":false,"title":"Fan","html_url":"https://github.com/acme/widget/pull/3","head":{"sha":"abc123"}}""";
+            }
+
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            };
+            response.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"page\"");
+            if (path.Contains("/issues/", StringComparison.Ordinal) && !url.Contains("page=2", StringComparison.Ordinal))
+            {
+                response.Headers.TryAddWithoutValidation("Link", "<https://api.github.com/repos/acme/widget/issues/3/comments?per_page=100&page=2>; rel=\"next\"");
+            }
+
+            return Task.FromResult(response);
+        }
+    }
+
+    private sealed class StatusHandler : HttpMessageHandler
+    {
+        public string ChecksJson { get; set; } = """{"check_runs":[{"name":"build","status":"completed","conclusion":"success"}]}""";
+
+        public string StatusJson { get; set; } = """{"state":"pending","statuses":[]}""";
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri?.AbsolutePath ?? "";
+            var body = path.EndsWith("/status", StringComparison.Ordinal)
+                ? StatusJson
+                : path.Contains("check-runs", StringComparison.Ordinal)
+                    ? ChecksJson
+                    : path.Contains("/branches/", StringComparison.Ordinal)
+                        ? """{"commit":{"sha":"abc123"}}"""
+                        : """{"default_branch":"master"}""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            });
         }
     }
 
@@ -261,6 +434,33 @@ public sealed class PollerTests
         }
     }
 
+    [Fact]
+    public async Task RequestTimeoutStaysPendingAndCallerCancellationPropagates()
+    {
+        var root = Temp();
+        try
+        {
+            var store = new StateStore(root);
+            var api = new FakeGitHub { Error = new OperationCanceledException() };
+            var poller = new Poller(store, api);
+            var host = new AppHost(store, poller);
+            var created = await host.SubscribeCiAsync(new CiSubscribeInput("acme/widget", "feature", "ses_time", null, 20), CancellationToken.None);
+
+            Assert.Equal("pending", created.Baseline);
+            Assert.Equal("GitHub request timed out.", created.Warning);
+            Assert.Equal("active", store.Find(created.SubscriptionId)?.Status);
+
+            using var cancellation = new CancellationTokenSource();
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                host.SubscribeCiAsync(new CiSubscribeInput("acme/widget", "other", "ses_stop", null, 20), cancellation.Token));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static string Temp()
     {
         var path = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
@@ -293,5 +493,139 @@ public sealed class PollerTests
 
             throw new InvalidOperationException("CI was not arranged.");
         }
+    }
+}
+
+public sealed class StateStoreTests
+{
+    [Fact]
+    public void ExpiredSubscriptionIsNotReused()
+    {
+        var root = Temp();
+        try
+        {
+            var store = new StateStore(root);
+            store.AddOrGet(new StoredSubscription
+            {
+                Id = "sub_old",
+                SessionId = "ses_exp",
+                Kind = "ci",
+                Repo = "acme/widget",
+                Branch = "main",
+                Status = "active",
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+                CreatedAt = DateTimeOffset.UtcNow,
+                PollIntervalSeconds = 20
+            }, _ => false);
+            var again = store.AddOrGet(new StoredSubscription
+            {
+                Id = "sub_new",
+                SessionId = "ses_exp",
+                Kind = "ci",
+                Repo = "acme/widget",
+                Branch = "main",
+                Status = "active",
+                CreatedAt = DateTimeOffset.UtcNow,
+                PollIntervalSeconds = 20
+            }, item => item.Repo == "acme/widget" && item.Branch == "main");
+
+            Assert.Equal("sub_new", again.Id);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void JournalRecoveryPublishesMissingEventsOnce()
+    {
+        var root = Temp();
+        try
+        {
+            var sessions = Path.Combine(root, "sessions");
+            Directory.CreateDirectory(sessions);
+            File.WriteAllText(
+                Path.Combine(sessions, "ses_journal.jsonl"),
+                """{"id":"evt_old","sessionId":"ses_journal","subscriptionId":"sub_journal","kind":"ci_success","summary":"done","payloadJson":"{}","createdAt":"2026-12-07T00:00:00Z"}""" + "\n");
+            File.WriteAllText(
+                Path.Combine(root, "journal-1.json"),
+                """
+                {"state":{"version":1,"subscriptions":[{"id":"sub_journal","sessionId":"ses_journal","kind":"ci","repo":"acme/widget","branch":"master","status":"closed","closeReason":"default-branch","pollIntervalSeconds":20,"baselineCaptured":true}]},"events":[{"id":"evt_old","sessionId":"ses_journal","subscriptionId":"sub_journal","kind":"ci_success","summary":"done","payloadJson":"{}","createdAt":"2026-12-07T00:00:00Z"},{"id":"evt_new","sessionId":"ses_journal","subscriptionId":"sub_journal","kind":"ci_success","summary":"again","payloadJson":"{}","createdAt":"2026-12-07T00:00:01Z"}]}
+                """);
+
+            var store = new StateStore(root);
+            var events = store.ReadEvents("ses_journal", false, 10);
+
+            Assert.Equal("closed", store.Find("sub_journal")?.Status);
+            Assert.Equal(["evt_old", "evt_new"], events.Select(item => item.Id).ToArray());
+            Assert.Empty(Directory.EnumerateFiles(root, "journal-*.json"));
+
+            var again = new StateStore(root);
+            Assert.Equal(2, again.ReadEvents("ses_journal", false, 10).Count);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AcknowledgeIdsConsumesOnlyThoseEvents()
+    {
+        var root = Temp();
+        try
+        {
+            var store = new StateStore(root);
+            store.AddOrGet(new StoredSubscription
+            {
+                Id = "sub_ack",
+                SessionId = "ses_ack",
+                Kind = "pr",
+                Repo = "acme/widget",
+                PullNumber = 3,
+                Status = "active",
+                CreatedAt = DateTimeOffset.UtcNow,
+                PollIntervalSeconds = 20
+            }, _ => false);
+            store.ApplyPull(
+                "sub_ack",
+                null,
+                new PrStep(new PrCursor(true, false, "open", false, "sha", [1, 2], [], []), [], false, null),
+                DateTimeOffset.UtcNow,
+                [
+                    Event("evt_a"),
+                    Event("evt_b")
+                ]);
+
+            var first = store.ReadEvents("ses_ack", false, 1);
+            var second = store.ReadEvents("ses_ack", false, 10, [first[0].Id]);
+
+            Assert.Equal("evt_a", Assert.Single(first).Id);
+            Assert.Equal("evt_b", Assert.Single(second).Id);
+            Assert.Empty(store.ReadEvents("ses_ack", false, 10, ["evt_b"]));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static StoredEvent Event(string id) => new()
+    {
+        Id = id,
+        SessionId = "ses_ack",
+        SubscriptionId = "sub_ack",
+        Kind = "pr_comment",
+        Summary = id,
+        PayloadJson = "{}",
+        CreatedAt = DateTimeOffset.UtcNow
+    };
+
+    private static string Temp()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
     }
 }

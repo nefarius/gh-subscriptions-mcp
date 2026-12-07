@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
@@ -45,9 +46,10 @@ public interface IGitHubApi
 
 public sealed class ConditionalGet
 {
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
     private readonly HttpClient _http;
     private readonly TokenProvider? _tokens;
-    private readonly Dictionary<string, (string Etag, string Body)> _cache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Etag, string Body, string? NextUrl)> _cache = new(StringComparer.Ordinal);
 
     public ConditionalGet(HttpClient http, TokenProvider? tokens = null)
     {
@@ -73,13 +75,16 @@ public sealed class ConditionalGet
                 request.Headers.TryAddWithoutValidation("If-None-Match", cached.Etag);
             }
 
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(RequestTimeout);
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             if (response.StatusCode == HttpStatusCode.Unauthorized && attempt == 1 && _tokens is not null)
             {
                 _tokens.Invalidate();
                 continue;
             }
 
+            var nextUrl = NextUrl(response);
             if (response.StatusCode == HttpStatusCode.NotModified)
             {
                 if (!_cache.TryGetValue(url, out cached))
@@ -87,10 +92,10 @@ public sealed class ConditionalGet
                     throw new GitHubRequestException(304, "GitHub returned 304 without a cached body.");
                 }
 
-                return new ConditionalBody(true, cached.Body);
+                return new ConditionalBody(true, cached.Body, nextUrl ?? cached.NextUrl);
             }
 
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            var body = await response.Content.ReadAsStringAsync(deadline.Token);
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
                 throw new GitHubNotFoundException(url);
@@ -109,10 +114,10 @@ public sealed class ConditionalGet
             var etag = response.Headers.ETag?.Tag;
             if (!string.IsNullOrEmpty(etag))
             {
-                _cache[url] = (etag, body);
+                _cache[url] = (etag, body, nextUrl);
             }
 
-            return new ConditionalBody(false, body);
+            return new ConditionalBody(false, body, nextUrl);
         }
 
         throw new GitHubRequestException(401, "GitHub rejected the token.");
@@ -134,6 +139,58 @@ public sealed class ConditionalGet
 
         return DateTimeOffset.UtcNow.AddMinutes(1);
     }
+
+    private static string? NextUrl(HttpResponseMessage response)
+    {
+        if (!response.Headers.TryGetValues("Link", out var values))
+        {
+            return null;
+        }
+
+        foreach (var value in values)
+        {
+            foreach (var part in value.Split(','))
+            {
+                var pieces = part.Split(';');
+                if (pieces.Length < 2)
+                {
+                    continue;
+                }
+
+                var next = false;
+                for (var index = 1; index < pieces.Length; index++)
+                {
+                    var parameter = pieces[index].Trim();
+                    if (parameter.Equals("rel=\"next\"", StringComparison.OrdinalIgnoreCase)
+                        || parameter.Equals("rel=next", StringComparison.OrdinalIgnoreCase))
+                    {
+                        next = true;
+                        break;
+                    }
+                }
+
+                if (!next)
+                {
+                    continue;
+                }
+
+                var url = pieces[0].Trim();
+                if (url.Length >= 2 && url[0] == '<' && url[^1] == '>')
+                {
+                    url = url[1..^1];
+                }
+
+                if (Uri.TryCreate(url, UriKind.Absolute, out var uri)
+                    && uri.Scheme == Uri.UriSchemeHttps
+                    && uri.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase))
+                {
+                    return uri.AbsoluteUri;
+                }
+            }
+        }
+
+        return null;
+    }
 }
 
 public sealed class GitHubApi : IGitHubApi
@@ -151,8 +208,8 @@ public sealed class GitHubApi : IGitHubApi
     {
         var root = RepoRoot(repo);
         var pull = await _get.GetAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}", cancellationToken);
-        var comments = await _get.GetAsync($"{root}/issues/{number.ToString(CultureInfo.InvariantCulture)}/comments?per_page=100&sort=created&direction=desc", cancellationToken);
-        var reviews = await _get.GetAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}/reviews?per_page=100", cancellationToken);
+        var comments = await GetPagesAsync($"{root}/issues/{number.ToString(CultureInfo.InvariantCulture)}/comments?per_page=100&sort=created&direction=desc", cancellationToken);
+        var reviews = await GetPagesAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}/reviews?per_page=100", cancellationToken);
         var reviewComments = await _get.GetAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}/comments?per_page=100&sort=created&direction=desc", cancellationToken);
         var parsed = Require(pull.Body, AppJsonContext.Default.GhPull);
         var observation = new PrObservation(
@@ -164,7 +221,7 @@ public sealed class GitHubApi : IGitHubApi
             Map(Require(comments.Body, AppJsonContext.Default.ListGhComment)),
             Map(Require(reviews.Body, AppJsonContext.Default.ListGhReview)),
             Map(Require(reviewComments.Body, AppJsonContext.Default.ListGhReviewComment)));
-        var changed = !pull.NotModified || !comments.NotModified || !reviews.NotModified || !reviewComments.NotModified;
+        var changed = !pull.NotModified || comments.Changed || reviews.Changed || !reviewComments.NotModified;
         return new PullFetch(observation, changed);
     }
 
@@ -183,12 +240,12 @@ public sealed class GitHubApi : IGitHubApi
             ? new ConditionalBody(false, """{"statuses":[]}""")
             : await _get.GetAsync($"{root}/commits/{Uri.EscapeDataString(sha)}/status", cancellationToken);
         var checkRuns = Require(checks.Body, AppJsonContext.Default.GhCheckRuns).CheckRuns ?? [];
-        var statuses = Require(status.Body, AppJsonContext.Default.GhCommitStatus).Statuses ?? [];
-        var combined = new List<CiCheck>(checkRuns.Count + statuses.Count);
+        var parsedStatus = Require(status.Body, AppJsonContext.Default.GhCommitStatus);
+        var statuses = parsedStatus.Statuses ?? [];
+        var combined = new List<CiCheck>(checkRuns.Count + statuses.Count + 1);
         foreach (var run in checkRuns)
         {
-            var terminal = string.Equals(run.Status, "completed", StringComparison.OrdinalIgnoreCase);
-            combined.Add(new CiCheck(run.Name ?? "check", terminal, terminal && CiMachine.IsFailedConclusion(run.Conclusion), run.HtmlUrl));
+            combined.Add(CiMachine.FromConclusion(run.Name ?? "check", run.Status, run.Conclusion, run.HtmlUrl));
         }
 
         foreach (var item in statuses)
@@ -198,10 +255,84 @@ public sealed class GitHubApi : IGitHubApi
             combined.Add(new CiCheck(item.Context ?? "status", terminal, state is "failure" or "error", item.TargetUrl));
         }
 
+        ApplyStatusAggregate(combined, parsedStatus);
+
         var changed = !repoBody.NotModified || !branchBody.NotModified || !checks.NotModified || !status.NotModified;
         return new CiFetch(
             new CiObservation(sha, branch, parsedRepo.DefaultBranch ?? "", combined),
             changed);
+    }
+
+    private async Task<(string Body, bool Changed)> GetPagesAsync(string url, CancellationToken cancellationToken)
+    {
+        var pages = new List<string>();
+        var changed = false;
+        string? next = url;
+        while (next is not null)
+        {
+            var page = await _get.GetAsync(next, cancellationToken);
+            pages.Add(page.Body);
+            changed |= !page.NotModified;
+            next = page.NextUrl;
+        }
+
+        return (pages.Count == 1 ? pages[0] : CombineArrays(pages), changed);
+    }
+
+    private static void ApplyStatusAggregate(List<CiCheck> combined, GhCommitStatus status)
+    {
+        var listed = status.Statuses?.Count ?? 0;
+        if (listed == 0 && (status.TotalCount ?? 0) == 0)
+        {
+            return;
+        }
+
+        switch (status.State)
+        {
+            case "failure":
+            case "error":
+                if (!combined.Any(check => check.Failed))
+                {
+                    combined.Add(new CiCheck("status", true, true, null));
+                }
+
+                break;
+            case "success":
+                break;
+            default:
+                if (combined.All(check => check.Terminal))
+                {
+                    combined.Add(new CiCheck("status", false, false, null));
+                }
+
+                break;
+        }
+    }
+
+    private static string CombineArrays(IReadOnlyList<string> pages)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartArray();
+            foreach (var page in pages)
+            {
+                using var document = JsonDocument.Parse(page);
+                if (document.RootElement.ValueKind != JsonValueKind.Array)
+                {
+                    throw new GitHubRequestException(200, "Expected a JSON array.");
+                }
+
+                foreach (var item in document.RootElement.EnumerateArray())
+                {
+                    item.WriteTo(writer);
+                }
+            }
+
+            writer.WriteEndArray();
+        }
+
+        return Encoding.UTF8.GetString(stream.ToArray());
     }
 
     private static string RepoRoot(string repo)

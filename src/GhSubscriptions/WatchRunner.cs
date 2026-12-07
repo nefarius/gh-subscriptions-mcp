@@ -47,9 +47,7 @@ public static class WatchRunner
 
             var eventsPath = store.EventsPath(sessionId);
             var offsetPath = store.OffsetPath(sessionId);
-            var offset = File.Exists(offsetPath)
-                ? ReadOffset(offsetPath)
-                : File.Exists(eventsPath) ? new FileInfo(eventsPath).Length : 0;
+            var offset = File.Exists(offsetPath) ? ReadOffset(offsetPath) : 0;
             WriteOffset(offsetPath, offset);
 
             using var watcher = new FileSystemWatcher(Path.GetDirectoryName(eventsPath)!, Path.GetFileName(eventsPath))
@@ -88,6 +86,7 @@ public static class WatchRunner
                 offset = Emit(eventsPath, offset, offsetPath, sessionId, stdout, stderr);
                 if (!store.HasActive(sessionId, DateTimeOffset.UtcNow))
                 {
+                    Emit(eventsPath, offset, offsetPath, sessionId, stdout, stderr);
                     return 0;
                 }
 
@@ -192,7 +191,7 @@ public static class WatchRunner
 
     private static void WriteOffset(string path, long offset)
     {
-        var temporary = path + ".tmp";
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         File.WriteAllText(temporary, offset.ToString(CultureInfo.InvariantCulture), new UTF8Encoding(false));
         File.Move(temporary, path, overwrite: true);
     }

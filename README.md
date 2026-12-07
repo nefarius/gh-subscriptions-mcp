@@ -30,10 +30,10 @@ The MCP server stores subscriptions and appends events. `ghsub watch` prints one
 
 | Target | Publish RID | Host |
 | --- | --- | --- |
-| Linux x64 | `linux-x64` | glibc, kernel 3.2 or newer |
+| Linux x64 | `linux-x64` | glibc 2.34 or newer; Linux ABI 3.2.0 |
 | Windows x64 | `win-x64` | Windows x64 |
 
-Other architectures are not published or tested.
+Other architectures are not published or tested. The published `linux-x64` binary's highest glibc symbol is `GLIBC_2.34`, from a link on Ubuntu glibc 2.39. Its ELF ABI tag, read from the binary, is Linux 3.2.0.
 
 ## Requirements
 

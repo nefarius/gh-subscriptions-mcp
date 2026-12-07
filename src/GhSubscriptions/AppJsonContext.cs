@@ -9,6 +9,7 @@ namespace GhSubscriptions;
 [JsonSerializable(typeof(StoredSubscription))]
 [JsonSerializable(typeof(StoredEvent))]
 [JsonSerializable(typeof(AckFile))]
+[JsonSerializable(typeof(PendingCommit))]
 [JsonSerializable(typeof(SubscribeResponse))]
 [JsonSerializable(typeof(UnsubscribeResponse))]
 [JsonSerializable(typeof(ListResponse))]

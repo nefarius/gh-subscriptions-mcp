@@ -98,7 +98,17 @@ public sealed class Poller
             _store.NotePoll(id, snapshot.LastPollAt, DateTimeOffset.UtcNow, ex.Message, ex.RetryAt);
             return ex.Message;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            const string message = "GitHub request timed out.";
+            _store.NotePoll(id, snapshot.LastPollAt, DateTimeOffset.UtcNow, message, null);
+            return message;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
         {
             _store.NotePoll(id, snapshot.LastPollAt, DateTimeOffset.UtcNow, ex.Message, null);
             return ex.Message;
@@ -116,7 +126,7 @@ public sealed class Poller
         subscription.ReviewCommentIds);
 
     private static CiCursor ToCiCursor(StoredSubscription subscription) =>
-        new(subscription.WatchingSha, subscription.LastDeliveredOutcome, subscription.DeliveredSha);
+        new(subscription.WatchingSha, subscription.LastDeliveredOutcome, subscription.DeliveredSha, subscription.DefaultDelivered);
 
     private static IReadOnlyList<StoredEvent> ToEvents(StoredSubscription subscription, IReadOnlyList<PendingEvent> events)
     {

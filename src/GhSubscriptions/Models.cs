@@ -59,6 +59,8 @@ public sealed class StoredSubscription
 
     public string? DeliveredSha { get; set; }
 
+    public bool DefaultDelivered { get; set; }
+
     public string? DefaultBranch { get; set; }
 }
 
@@ -110,7 +112,7 @@ public sealed record PrCursor(
     IReadOnlyList<long> ReviewIds,
     IReadOnlyList<long> ReviewCommentIds);
 
-public sealed record CiCheck(string Name, bool Terminal, bool Failed, string? Url);
+public sealed record CiCheck(string Name, bool Terminal, bool Failed, string? Url, bool Inconclusive = false);
 
 public sealed record CiObservation(
     string HeadSha,
@@ -121,7 +123,8 @@ public sealed record CiObservation(
 public sealed record CiCursor(
     string? WatchingSha,
     string? LastDeliveredOutcome,
-    string? DeliveredSha);
+    string? DeliveredSha,
+    bool DefaultDelivered = false);
 
 public sealed record PendingEvent(string Kind, string Summary, string PayloadJson);
 
@@ -141,7 +144,14 @@ public sealed record PullFetch(PrObservation Observation, bool Changed);
 
 public sealed record CiFetch(CiObservation Observation, bool Changed);
 
-public sealed record ConditionalBody(bool NotModified, string Body);
+public sealed record ConditionalBody(bool NotModified, string Body, string? NextUrl = null);
+
+public sealed class PendingCommit
+{
+    public SubscriptionFile? State { get; set; }
+
+    public List<StoredEvent> Events { get; set; } = [];
+}
 
 public sealed record SubscribeResponse(
     string SubscriptionId,

@@ -61,7 +61,7 @@ public sealed class McpFrameReader
     {
         message = "";
         SkipPreamble();
-        if (_queue.Count == 0)
+        if (_queue.Count == 0 || IncompleteBom())
         {
             return false;
         }
@@ -131,6 +131,16 @@ public sealed class McpFrameReader
         {
             _queue.Discard(1);
         }
+    }
+
+    private bool IncompleteBom()
+    {
+        if (_framing is not null || _queue.Count is 0 or > 2 || _queue.At(0) != 0xEF)
+        {
+            return false;
+        }
+
+        return _queue.Count == 1 || _queue.At(1) == 0xBB;
     }
 
     private static int ParseContentLength(string header)

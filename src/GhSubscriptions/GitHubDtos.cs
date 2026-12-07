@@ -148,6 +148,9 @@ public sealed class GhCommitStatus
     [JsonPropertyName("state")]
     public string? State { get; set; }
 
+    [JsonPropertyName("total_count")]
+    public int? TotalCount { get; set; }
+
     [JsonPropertyName("statuses")]
     public List<GhStatusItem>? Statuses { get; set; }
 }

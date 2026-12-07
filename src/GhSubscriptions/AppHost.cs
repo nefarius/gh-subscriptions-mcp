@@ -10,7 +10,7 @@ public interface IMcpHost
 
     UnsubscribeResponse Unsubscribe(string subscriptionId);
 
-    string ReadEvents(string sessionId, bool acknowledge, int limit);
+    string ReadEvents(string sessionId, bool acknowledge, int limit, IReadOnlyList<string>? acknowledgeIds = null);
 }
 
 public sealed class AppHost : IMcpHost
@@ -138,7 +138,7 @@ public sealed class AppHost : IMcpHost
         return new UnsubscribeResponse(_store.Close(subscriptionId, "unsubscribed"));
     }
 
-    public string ReadEvents(string sessionId, bool acknowledge, int limit)
+    public string ReadEvents(string sessionId, bool acknowledge, int limit, IReadOnlyList<string>? acknowledgeIds = null)
     {
         if (!Rules.IsSession(sessionId))
         {
@@ -150,7 +150,7 @@ public sealed class AppHost : IMcpHost
             throw new ArgumentException("limit must be between 1 and 100.");
         }
 
-        return EventText.Format(sessionId, _store.ReadEvents(sessionId, acknowledge, limit));
+        return EventText.Format(sessionId, _store.ReadEvents(sessionId, acknowledge, limit, acknowledgeIds));
     }
 
     private async Task<SubscribeResponse> FinishAsync(StoredSubscription stored, bool created, CancellationToken cancellationToken)
