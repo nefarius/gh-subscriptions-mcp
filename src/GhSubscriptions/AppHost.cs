@@ -47,6 +47,7 @@ public sealed class AppHost : IMcpHost
 
         var sessionId = RequireSession(input.SessionId);
         var interval = Rules.ClampPollSeconds(input.PollIntervalSeconds);
+        var lifetime = Lifetime(input.SessionId, input.ExpiresInSeconds);
         var subscription = new StoredSubscription
         {
             Id = Ids.New("sub_"),
@@ -56,7 +57,8 @@ public sealed class AppHost : IMcpHost
             PullNumber = number,
             Status = "active",
             CreatedAt = DateTimeOffset.UtcNow,
-            ExpiresAt = Expires(input.ExpiresInSeconds),
+            ExpiresAt = lifetime.ExpiresAt,
+            PendingConfirmation = lifetime.PendingConfirmation,
             PollIntervalSeconds = interval,
             KeepWatchingAfterClose = input.KeepWatchingAfterClose
         };
@@ -77,6 +79,7 @@ public sealed class AppHost : IMcpHost
         }
 
         var sessionId = RequireSession(input.SessionId);
+        var lifetime = Lifetime(input.SessionId, input.ExpiresInSeconds);
         var subscription = new StoredSubscription
         {
             Id = Ids.New("sub_"),
@@ -86,7 +89,8 @@ public sealed class AppHost : IMcpHost
             Branch = input.Branch,
             Status = "active",
             CreatedAt = DateTimeOffset.UtcNow,
-            ExpiresAt = Expires(input.ExpiresInSeconds),
+            ExpiresAt = lifetime.ExpiresAt,
+            PendingConfirmation = lifetime.PendingConfirmation,
             PollIntervalSeconds = Rules.ClampPollSeconds(input.PollIntervalSeconds)
         };
         var stored = _store.AddOrGet(
@@ -180,6 +184,17 @@ public sealed class AppHost : IMcpHost
         }
 
         return session;
+    }
+
+    private static (DateTimeOffset? ExpiresAt, bool PendingConfirmation) Lifetime(string? sessionId, int? expiresInSeconds)
+    {
+        var expiresAt = Expires(expiresInSeconds);
+        if (expiresAt is not null || !string.IsNullOrWhiteSpace(sessionId))
+        {
+            return (expiresAt, false);
+        }
+
+        return (DateTimeOffset.UtcNow.AddMinutes(30), true);
     }
 
     private static DateTimeOffset? Expires(int? seconds)

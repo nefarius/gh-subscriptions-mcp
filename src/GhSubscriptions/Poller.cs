@@ -16,20 +16,31 @@ public sealed class Poller
     {
         while (!cancellationToken.IsCancellationRequested)
         {
-            foreach (var subscription in _store.Due(DateTimeOffset.UtcNow))
+            try
             {
-                try
+                foreach (var subscription in _store.Due(DateTimeOffset.UtcNow))
                 {
-                    await PollAsync(subscription.Id, cancellationToken);
+                    try
+                    {
+                        await PollAsync(subscription.Id, cancellationToken);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine("ghsub: " + ex.Message);
+                    }
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    return;
-                }
-                catch (Exception ex)
-                {
-                    Console.Error.WriteLine("ghsub: " + ex.Message);
-                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("ghsub: " + ex.Message);
             }
 
             try

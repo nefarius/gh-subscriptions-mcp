@@ -29,6 +29,8 @@ public sealed class StateStore
 
     public string LockPath(string sessionId) => Path.Combine(_sessionDir, sessionId + ".watch.lock");
 
+    public string RetiringPath(string sessionId) => Path.Combine(_sessionDir, sessionId + ".watch.retiring");
+
     private string AckPath(string sessionId) => Path.Combine(_sessionDir, sessionId + ".ack.json");
 
     public StoredSubscription AddOrGet(StoredSubscription incoming, Func<StoredSubscription, bool> same)
@@ -112,6 +114,11 @@ public sealed class StateStore
                 return 0;
             }
 
+            if (CloseIfExpired(item, state, now))
+            {
+                return 0;
+            }
+
             item.BaselineCaptured = step.Cursor.BaselineCaptured;
             item.PrState = step.Cursor.State;
             item.Merged = step.Cursor.Merged;
@@ -144,6 +151,11 @@ public sealed class StateStore
                 return 0;
             }
 
+            if (CloseIfExpired(item, state, now))
+            {
+                return 0;
+            }
+
             item.WatchingSha = step.Cursor.WatchingSha;
             item.LastDeliveredOutcome = step.Cursor.LastDeliveredOutcome;
             item.DeliveredSha = step.Cursor.DeliveredSha;
@@ -160,6 +172,33 @@ public sealed class StateStore
             }
 
             Commit(state, events);
+            return 0;
+        });
+    }
+
+    public void ConfirmSession(string sessionId)
+    {
+        WithLock(() =>
+        {
+            var state = Load();
+            var changed = false;
+            foreach (var item in state.Subscriptions)
+            {
+                if (item.SessionId != sessionId || !item.PendingConfirmation || item.Status != "active")
+                {
+                    continue;
+                }
+
+                item.PendingConfirmation = false;
+                item.ExpiresAt = null;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                Commit(state, []);
+            }
+
             return 0;
         });
     }
@@ -284,10 +323,62 @@ public sealed class StateStore
         }
     }
 
+    private bool CloseIfExpired(StoredSubscription item, SubscriptionFile state, DateTimeOffset now)
+    {
+        if (item.ExpiresAt is not { } expires || expires > now)
+        {
+            return false;
+        }
+
+        item.Status = "closed";
+        item.CloseReason = "expired";
+        item.LastPollAt = now;
+        Commit(state, []);
+        return true;
+    }
+
+    private static void TruncatePartialTail(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return;
+        }
+
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+        if (stream.Length == 0)
+        {
+            return;
+        }
+
+        stream.Position = stream.Length - 1;
+        if (stream.ReadByte() == '\n')
+        {
+            return;
+        }
+
+        var keep = 0L;
+        stream.Position = 0;
+        var index = 0L;
+        int value;
+        while ((value = stream.ReadByte()) >= 0)
+        {
+            if (value == '\n')
+            {
+                keep = index + 1;
+            }
+
+            index++;
+        }
+
+        stream.SetLength(keep);
+        stream.Flush(true);
+    }
+
     private void AppendMissing(IReadOnlyList<StoredEvent> events)
     {
         foreach (var group in events.GroupBy(item => item.SessionId))
         {
+            TruncatePartialTail(EventsPath(group.Key));
             var existing = ReadEventsLocked(group.Key).Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
             var fresh = group.Where(item => !existing.Contains(item.Id)).ToArray();
             if (fresh.Length == 0)
@@ -349,7 +440,16 @@ public sealed class StateStore
                 continue;
             }
 
-            var parsed = JsonSerializer.Deserialize(line, AppJsonContext.Default.StoredEvent);
+            StoredEvent? parsed;
+            try
+            {
+                parsed = JsonSerializer.Deserialize(line, AppJsonContext.Default.StoredEvent);
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+
             if (parsed is not null)
             {
                 yield return parsed;
@@ -478,6 +578,7 @@ public sealed class StateStore
         LastError = item.LastError,
         PollIntervalSeconds = item.PollIntervalSeconds,
         KeepWatchingAfterClose = item.KeepWatchingAfterClose,
+        PendingConfirmation = item.PendingConfirmation,
         BaselineCaptured = item.BaselineCaptured,
         PrState = item.PrState,
         Merged = item.Merged,

@@ -309,4 +309,25 @@ public sealed class WatchTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task ExitingWatcherAsksForAnotherStart()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new StateStore(root);
+            using var hold = new FileStream(store.LockPath("ses_exit"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            File.WriteAllText(store.RetiringPath("ses_exit"), "");
+            var stderr = new StringWriter();
+            var code = await WatchRunner.RunAsync(root, "ses_exit", new StringWriter(), stderr, TimeSpan.FromMilliseconds(20), CancellationToken.None);
+
+            Assert.Equal(2, code);
+            Assert.Contains("start it again", stderr.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }

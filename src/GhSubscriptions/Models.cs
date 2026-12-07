@@ -39,6 +39,8 @@ public sealed class StoredSubscription
 
     public bool KeepWatchingAfterClose { get; set; }
 
+    public bool PendingConfirmation { get; set; }
+
     public bool BaselineCaptured { get; set; }
 
     public string? PrState { get; set; }

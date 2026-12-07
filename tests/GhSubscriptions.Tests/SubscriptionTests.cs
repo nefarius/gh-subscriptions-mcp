@@ -461,6 +461,56 @@ public sealed class PollerTests
         }
     }
 
+    [Fact]
+    public async Task DueFailureDoesNotStopTheLoop()
+    {
+        var root = Temp();
+        try
+        {
+            var store = new StateStore(root);
+            File.Delete(Path.Combine(root, "subscriptions.json"));
+            Directory.CreateDirectory(Path.Combine(root, "subscriptions.json"));
+            var poller = new Poller(store, new FakeGitHub());
+            using var cancellation = new CancellationTokenSource();
+            var loop = poller.LoopAsync(cancellation.Token);
+            await Task.Delay(50);
+            cancellation.Cancel();
+            await loop;
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task OmittedSessionExpiresUntilTheWatcherConfirmsIt()
+    {
+        var root = Temp();
+        try
+        {
+            var store = new StateStore(root);
+            var poller = new Poller(store, new FakeGitHub
+            {
+                Pull = new PrObservation("open", false, "sha", "Fan", "https://example.test", [], [], [])
+            });
+            var host = new AppHost(store, poller);
+            var created = await host.SubscribePrAsync(new PrSubscribeInput(null, "acme/widget", 8, null, null, false, 20), CancellationToken.None);
+            var stored = store.Find(created.SubscriptionId);
+
+            Assert.True(stored?.PendingConfirmation);
+            Assert.True(stored?.ExpiresAt > DateTimeOffset.UtcNow.AddMinutes(20));
+            store.ConfirmSession(created.SessionId);
+            var confirmed = store.Find(created.SubscriptionId);
+            Assert.False(confirmed?.PendingConfirmation);
+            Assert.Null(confirmed?.ExpiresAt);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static string Temp()
     {
         var path = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
@@ -563,6 +613,85 @@ public sealed class StateStoreTests
 
             var again = new StateStore(root);
             Assert.Equal(2, again.ReadEvents("ses_journal", false, 10).Count);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TornEventTailDoesNotBlockRecoveryOrUnsubscribe()
+    {
+        var root = Temp();
+        try
+        {
+            var sessions = Path.Combine(root, "sessions");
+            Directory.CreateDirectory(sessions);
+            File.WriteAllText(
+                Path.Combine(sessions, "ses_journal.jsonl"),
+                """{"id":"evt_old","sessionId":"ses_journal","subscriptionId":"sub_journal","kind":"ci_success","summary":"done","payloadJson":"{}","createdAt":"2026-12-07T00:00:00Z"}"""
+                + "\n{\"id\":\"evt_torn\"");
+            File.WriteAllText(
+                Path.Combine(sessions, "ses_other.jsonl"),
+                """{"id":"evt_keep","sessionId":"ses_other","subscriptionId":"sub_other","kind":"pr_comment","summary":"keep","payloadJson":"{}","createdAt":"2026-12-07T00:00:00Z"}"""
+                + "\n{not-json}\n");
+            File.WriteAllText(
+                Path.Combine(root, "journal-1.json"),
+                """
+                {"state":{"version":1,"subscriptions":[{"id":"sub_journal","sessionId":"ses_journal","kind":"ci","repo":"acme/widget","branch":"master","status":"closed","closeReason":"default-branch","pollIntervalSeconds":20,"baselineCaptured":true},{"id":"sub_other","sessionId":"ses_other","kind":"pr","repo":"acme/widget","pullNumber":4,"status":"active","pollIntervalSeconds":20}]},"events":[{"id":"evt_new","sessionId":"ses_journal","subscriptionId":"sub_journal","kind":"ci_success","summary":"again","payloadJson":"{}","createdAt":"2026-12-07T00:00:01Z"}]}
+                """);
+
+            var store = new StateStore(root);
+
+            Assert.Equal(["evt_old", "evt_new"], store.ReadEvents("ses_journal", false, 10).Select(item => item.Id).ToArray());
+            Assert.Equal("evt_keep", Assert.Single(store.ReadEvents("ses_other", false, 10)).Id);
+            Assert.True(store.Close("sub_other", "unsubscribed"));
+            Assert.Equal("closed", store.Find("sub_other")?.Status);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ExpiredResultIsDiscarded()
+    {
+        var root = Temp();
+        try
+        {
+            var store = new StateStore(root);
+            store.AddOrGet(new StoredSubscription
+            {
+                Id = "sub_late",
+                SessionId = "ses_late",
+                Kind = "pr",
+                Repo = "acme/widget",
+                PullNumber = 3,
+                Status = "active",
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+                CreatedAt = DateTimeOffset.UtcNow,
+                PollIntervalSeconds = 20
+            }, _ => false);
+            store.ApplyPull(
+                "sub_late",
+                null,
+                new PrStep(new PrCursor(true, false, "open", false, "sha", [9], [], []), [new PendingEvent("pr_comment", "late", "{}")], false, null),
+                DateTimeOffset.UtcNow,
+                [new StoredEvent
+                {
+                    Id = "evt_late",
+                    SessionId = "ses_late",
+                    SubscriptionId = "sub_late",
+                    Kind = "pr_comment",
+                    Summary = "late",
+                    PayloadJson = "{}",
+                    CreatedAt = DateTimeOffset.UtcNow
+                }]);
+
+            Assert.Equal("expired", store.Find("sub_late")?.CloseReason);
+            Assert.Empty(store.ReadEvents("ses_late", false, 10));
         }
         finally
         {

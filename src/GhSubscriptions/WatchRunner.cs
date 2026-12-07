@@ -41,9 +41,22 @@ public static class WatchRunner
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                if (File.Exists(store.RetiringPath(sessionId)))
+                {
+                    stderr.WriteLine("watcher is exiting; start it again");
+                    return 2;
+                }
+
                 stderr.WriteLine("watcher already running");
                 return 0;
             }
+
+            if (File.Exists(store.RetiringPath(sessionId)))
+            {
+                File.Delete(store.RetiringPath(sessionId));
+            }
+
+            store.ConfirmSession(sessionId);
 
             var eventsPath = store.EventsPath(sessionId);
             var offsetPath = store.OffsetPath(sessionId);
@@ -87,6 +100,7 @@ public static class WatchRunner
                 if (!store.HasActive(sessionId, DateTimeOffset.UtcNow))
                 {
                     Emit(eventsPath, offset, offsetPath, sessionId, stdout, stderr);
+                    Retire(ref lockStream, sessionId, store.RetiringPath(sessionId));
                     return 0;
                 }
 
@@ -100,6 +114,7 @@ public static class WatchRunner
                 }
             }
 
+            Retire(ref lockStream, sessionId, store.RetiringPath(sessionId));
             return 0;
         }
         finally
@@ -181,6 +196,23 @@ public static class WatchRunner
         var next = offset + Encoding.UTF8.GetByteCount(complete);
         WriteOffset(offsetPath, next);
         return next;
+    }
+
+    private static void Retire(ref FileStream? lockStream, string sessionId, string retiringPath)
+    {
+        var directory = Path.GetDirectoryName(retiringPath);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        File.WriteAllText(retiringPath, "");
+        lockStream?.Dispose();
+        lockStream = null;
+        lock (HeldSessions)
+        {
+            HeldSessions.Remove(sessionId);
+        }
     }
 
     private static long ReadOffset(string path)
