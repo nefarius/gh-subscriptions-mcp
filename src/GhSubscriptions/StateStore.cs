@@ -16,7 +16,8 @@ public sealed class StateStore
         _root = root;
         _sessionDir = Path.Combine(root, "sessions");
         _subscriptionPath = Path.Combine(root, "subscriptions.json");
-        Directory.CreateDirectory(_sessionDir);
+        EnsurePrivateDirectory(_root);
+        EnsurePrivateDirectory(_sessionDir);
         _mutex = CreateMutex(root);
         WithLock(() => 0);
     }
@@ -530,8 +531,8 @@ public sealed class StateStore
         Lock();
         try
         {
-            RestrictDirectory(_root);
-            RestrictDirectory(_sessionDir);
+            RequirePrivateDirectory(_root);
+            RequirePrivateDirectory(_sessionDir);
             Recover();
             return action();
         }
@@ -558,15 +559,30 @@ public sealed class StateStore
         return new Mutex(false, "ghsub-" + hash);
     }
 
-    private static void RestrictDirectory(string path)
+    private static void EnsurePrivateDirectory(string path)
+    {
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+        {
+            Directory.CreateDirectory(path);
+            return;
+        }
+
+        if (!Directory.Exists(path))
+        {
+            Directory.CreateDirectory(path);
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        RequirePrivateDirectory(path);
+    }
+
+    private static void RequirePrivateDirectory(string path)
     {
         if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
         {
             return;
         }
 
-        var owner = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-        File.SetUnixFileMode(path, owner);
         var mode = File.GetUnixFileMode(path);
         var shared = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
             | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;

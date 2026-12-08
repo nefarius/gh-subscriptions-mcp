@@ -21,7 +21,7 @@ The MCP server stores subscriptions and appends events. `ghsub watch` prints one
 - The wake process is a child of the chat. Restarting Cursor or Grok Build stops it. Subscriptions and unread events stay on disk. Start `ghsub watch` again after the restart.
 - Delivery is polled. The default interval is 20 seconds.
 - GitHub.com only. GitHub Enterprise Server is not supported.
-- Each poll reads at most 100 comments, 100 reviews, 100 review comments, and 100 check runs.
+- Each poll reads at most 5 pages of 100 comments, 5 pages of 100 reviews, 100 review comments, and 100 check runs, and a pull-request poll stops after 30 seconds.
 - A success on a non-default branch is delivered for the first result and when CI recovers from a failure. Later green results on that subscription are not delivered.
 - A subscription to the repository default branch closes after one terminal result.
 - An already-open comment is not delivered. The first poll records the current ids.

@@ -191,6 +191,27 @@ public sealed class GitHubApiTests
     }
 
     [Fact]
+    public void WatchCommandQuotesTheStateDirectoryLiterally()
+    {
+        var command = WatchCommand.Format("Ses_One", "/tmp/gh$ub's dir;rm");
+
+        Assert.Contains("watch --session ses_one --state ", command, StringComparison.Ordinal);
+        Assert.Contains("'/tmp/gh$ub'\\''s dir;rm'", command, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CommentPagesStopAfterFive()
+    {
+        var handler = new EndlessCommentHandler();
+        var api = new GitHubApi(new HttpClient(handler));
+
+        var fetch = await api.GetPullAsync("acme/widget", 3, CancellationToken.None);
+
+        Assert.Equal(5, handler.CommentPages);
+        Assert.Equal(5, fetch.Observation.Comments.Count);
+    }
+
+    [Fact]
     public async Task CommitStatusAggregateBlocksAPartialSuccess()
     {
         var pending = new StatusHandler
@@ -327,6 +348,42 @@ public sealed class GitHubApiTests
         }
     }
 
+    private sealed class EndlessCommentHandler : HttpMessageHandler
+    {
+        public int CommentPages { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri?.AbsolutePath ?? "";
+            string body;
+            if (path.Contains("/issues/", StringComparison.Ordinal))
+            {
+                CommentPages++;
+                body = $$"""[{"id":{{CommentPages}},"user":{"login":"octocat"},"body":"page"}]""";
+            }
+            else if (path.Contains("comments", StringComparison.Ordinal) || path.EndsWith("/reviews", StringComparison.Ordinal))
+            {
+                body = "[]";
+            }
+            else
+            {
+                body = """{"state":"open","merged":false,"title":"Fan","html_url":"https://github.com/acme/widget/pull/3","head":{"sha":"abc123"}}""";
+            }
+
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            };
+            if (path.Contains("/issues/", StringComparison.Ordinal))
+            {
+                var next = CommentPages + 1;
+                response.Headers.TryAddWithoutValidation("Link", $"<https://api.github.com/repos/acme/widget/issues/3/comments?per_page=100&page={next.ToString(System.Globalization.CultureInfo.InvariantCulture)}>; rel=\"next\"");
+            }
+
+            return Task.FromResult(response);
+        }
+    }
+
     private sealed class StatusHandler : HttpMessageHandler
     {
         public string ChecksJson { get; set; } = """{"check_runs":[{"name":"build","status":"completed","conclusion":"success"}]}""";
@@ -385,7 +442,7 @@ public sealed class PollerTests
             Assert.True(created.Created);
             Assert.Equal("captured", created.Baseline);
             Assert.Contains("watch --session ses_test", created.WatchCommand, StringComparison.Ordinal);
-            Assert.Contains(store.Root, created.WatchCommand, StringComparison.Ordinal);
+            Assert.Contains(Rules.ShellQuote(store.Root), created.WatchCommand, StringComparison.Ordinal);
             Assert.False(again.Created);
             Assert.Equal(created.SubscriptionId, again.SubscriptionId);
             Assert.Empty(store.ReadEvents("ses_test", acknowledge: false, 10));
@@ -596,7 +653,16 @@ public sealed class PollerTests
     {
         var path = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(path);
+        PrivateDirectory(path);
         return path;
+    }
+
+    private static void PrivateDirectory(string path)
+    {
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
     }
 
     private sealed class FakeGitHub : IGitHubApi
@@ -676,6 +742,7 @@ public sealed class StateStoreTests
         {
             var sessions = Path.Combine(root, "sessions");
             Directory.CreateDirectory(sessions);
+            PrivateDirectory(sessions);
             File.WriteAllText(
                 Path.Combine(sessions, "ses_journal.jsonl"),
                 """{"id":"evt_old","sessionId":"ses_journal","subscriptionId":"sub_journal","kind":"ci_success","summary":"done","payloadJson":"{}","createdAt":"2026-12-07T00:00:00Z"}""" + "\n");
@@ -709,6 +776,7 @@ public sealed class StateStoreTests
         {
             var sessions = Path.Combine(root, "sessions");
             Directory.CreateDirectory(sessions);
+            PrivateDirectory(sessions);
             File.WriteAllText(
                 Path.Combine(sessions, "ses_journal.jsonl"),
                 """{"id":"evt_old","sessionId":"ses_journal","subscriptionId":"sub_journal","kind":"ci_success","summary":"done","payloadJson":"{}","createdAt":"2026-12-07T00:00:00Z"}"""
@@ -836,6 +904,40 @@ public sealed class StateStoreTests
     {
         var path = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(path);
+        PrivateDirectory(path);
         return path;
+    }
+
+    private static void PrivateDirectory(string path)
+    {
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
+    public void ExistingSharedDirectoryIsLeftUnchanged()
+    {
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+        {
+            return;
+        }
+
+        var root = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var shared = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+            | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+            | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+        File.SetUnixFileMode(root, shared);
+        try
+        {
+            Assert.Throws<InvalidOperationException>(() => new StateStore(root));
+            Assert.Equal(shared, File.GetUnixFileMode(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 }

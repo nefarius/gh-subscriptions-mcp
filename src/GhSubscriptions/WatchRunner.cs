@@ -58,8 +58,6 @@ public static class WatchRunner
                 File.Delete(store.RetiringPath(sessionId));
             }
 
-            store.ConfirmSession(sessionId);
-
             var eventsPath = store.EventsPath(sessionId);
             var offsetPath = store.OffsetPath(sessionId);
             var offset = File.Exists(offsetPath) ? ReadOffset(offsetPath) : 0;
@@ -84,6 +82,7 @@ public static class WatchRunner
             watcher.Changed += onChange;
             watcher.Created += onChange;
             watcher.EnableRaisingEvents = true;
+            store.ConfirmSession(sessionId);
             using var registration = cancellationToken.Register(() =>
             {
                 try

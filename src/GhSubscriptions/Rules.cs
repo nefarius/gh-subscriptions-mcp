@@ -142,6 +142,9 @@ public static class Rules
         return "\"" + value.Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
     }
 
+    public static string ShellQuote(string value) =>
+        "'" + value.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
+
     public static int DefaultPollSeconds()
     {
         var raw = Environment.GetEnvironmentVariable("GHSUB_POLL_SECONDS");

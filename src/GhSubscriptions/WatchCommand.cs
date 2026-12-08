@@ -10,6 +10,6 @@ public static class WatchCommand
             path = OperatingSystem.IsWindows() ? "ghsub.exe" : "ghsub";
         }
 
-        return Rules.Quote(path) + " watch --session " + Rules.CanonicalSession(sessionId) + " --state " + Rules.Quote(stateRoot);
+        return Rules.Quote(path) + " watch --session " + Rules.CanonicalSession(sessionId) + " --state " + Rules.ShellQuote(stateRoot);
     }
 }

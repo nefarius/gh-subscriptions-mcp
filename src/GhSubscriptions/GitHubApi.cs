@@ -195,6 +195,8 @@ public sealed class ConditionalGet
 
 public sealed class GitHubApi : IGitHubApi
 {
+    private const int MaxListPages = 5;
+    private static readonly TimeSpan PullBudget = TimeSpan.FromSeconds(30);
     private readonly ConditionalGet _get;
 
     public GitHubApi(HttpClient http, TokenProvider? tokens = null)
@@ -206,11 +208,14 @@ public sealed class GitHubApi : IGitHubApi
 
     public async Task<PullFetch> GetPullAsync(string repo, int number, CancellationToken cancellationToken)
     {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(PullBudget);
+        var token = budget.Token;
         var root = RepoRoot(repo);
-        var pull = await _get.GetAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}", cancellationToken);
-        var comments = await GetPagesAsync($"{root}/issues/{number.ToString(CultureInfo.InvariantCulture)}/comments?per_page=100&sort=created&direction=desc", cancellationToken);
-        var reviews = await GetPagesAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}/reviews?per_page=100", cancellationToken);
-        var reviewComments = await _get.GetAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}/comments?per_page=100&sort=created&direction=desc", cancellationToken);
+        var pull = await _get.GetAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}", token);
+        var comments = await GetPagesAsync($"{root}/issues/{number.ToString(CultureInfo.InvariantCulture)}/comments?per_page=100&sort=created&direction=desc", token, cancellationToken);
+        var reviews = await GetPagesAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}/reviews?per_page=100", token, cancellationToken);
+        var reviewComments = await _get.GetAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}/comments?per_page=100&sort=created&direction=desc", token);
         var parsed = Require(pull.Body, AppJsonContext.Default.GhPull);
         var observation = new PrObservation(
             parsed.State ?? "open",
@@ -263,14 +268,23 @@ public sealed class GitHubApi : IGitHubApi
             changed);
     }
 
-    private async Task<(string Body, bool Changed)> GetPagesAsync(string url, CancellationToken cancellationToken)
+    private async Task<(string Body, bool Changed)> GetPagesAsync(string url, CancellationToken cancellationToken, CancellationToken callerToken)
     {
         var pages = new List<string>();
         var changed = false;
         string? next = url;
-        while (next is not null)
+        while (next is not null && pages.Count < MaxListPages)
         {
-            var page = await _get.GetAsync(next, cancellationToken);
+            ConditionalBody page;
+            try
+            {
+                page = await _get.GetAsync(next, cancellationToken);
+            }
+            catch (OperationCanceledException) when (!callerToken.IsCancellationRequested && pages.Count > 0)
+            {
+                break;
+            }
+
             pages.Add(page.Body);
             changed |= !page.NotModified;
             next = page.NextUrl;
