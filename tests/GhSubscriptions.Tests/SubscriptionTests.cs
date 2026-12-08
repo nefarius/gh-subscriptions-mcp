@@ -718,6 +718,46 @@ public sealed class PollerTests
     }
 
     [Fact]
+    public void LaterRequestedDeadlineStillEndsConfirmationAndStaleNotFoundIsIgnored()
+    {
+        var root = Temp();
+        try
+        {
+            var store = new StateStore(root);
+            var polled = DateTimeOffset.UtcNow;
+            store.AddOrGet(new StoredSubscription
+            {
+                Id = "sub_pend",
+                SessionId = "ses_pend",
+                Kind = "ci",
+                Repo = "acme/widget",
+                Branch = "main",
+                Status = "active",
+                PendingConfirmation = true,
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+                LastPollAt = polled,
+                CreatedAt = DateTimeOffset.UtcNow,
+                PollIntervalSeconds = 20
+            }, _ => false);
+            var earlier = store.Find("sub_pend")?.ExpiresAt;
+
+            store.TightenExpiry("sub_pend", DateTimeOffset.UtcNow.AddHours(1));
+            store.ConfirmSession("ses_pend");
+            var stored = store.Find("sub_pend");
+
+            Assert.False(stored?.PendingConfirmation);
+            Assert.Equal(earlier, stored?.ExpiresAt);
+            Assert.False(store.CloseIfUnchanged("sub_pend", polled.AddSeconds(-30), "not-found"));
+            Assert.Equal("active", store.Find("sub_pend")?.Status);
+            Assert.True(store.CloseIfUnchanged("sub_pend", polled, "not-found"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ConfirmSessionLeavesAnExpiredDeadlineForThePoller()
     {
         var root = Temp();

@@ -99,7 +99,7 @@ public sealed class Poller
         }
         catch (GitHubNotFoundException ex)
         {
-            _store.Close(id, "not-found");
+            _store.CloseIfUnchanged(id, snapshot.LastPollAt, "not-found");
             return ex.Message;
         }
         catch (GitHubRateLimitException ex)

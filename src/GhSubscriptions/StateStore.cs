@@ -67,13 +67,29 @@ public sealed class StateStore
                 return false;
             }
 
-            if (item.ExpiresAt is { } current && current <= requested)
+            var changed = item.PendingConfirmation;
+            item.PendingConfirmation = false;
+            if (item.ExpiresAt is not { } current || current > requested)
+            {
+                item.ExpiresAt = requested;
+                changed = true;
+            }
+
+            return changed;
+        });
+    }
+
+    public bool CloseIfUnchanged(string id, DateTimeOffset? expectedLastPoll, string reason)
+    {
+        return Update(id, item =>
+        {
+            if (item.Status == "closed" || item.LastPollAt != expectedLastPoll)
             {
                 return false;
             }
 
-            item.ExpiresAt = requested;
-            item.PendingConfirmation = false;
+            item.Status = "closed";
+            item.CloseReason = reason;
             return true;
         });
     }
