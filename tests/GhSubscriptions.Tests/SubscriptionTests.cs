@@ -193,10 +193,33 @@ public sealed class GitHubApiTests
     [Fact]
     public void WatchCommandQuotesTheStateDirectoryLiterally()
     {
+        Assert.Equal("'/tmp/gh$ub'\\''s dir;rm'", Rules.ShellQuote("/tmp/gh$ub's dir;rm"));
+        Assert.Equal("'C:\\gh$ub''s dir'", Rules.PowerShellQuote("C:\\gh$ub's dir"));
+
         var command = WatchCommand.Format("Ses_One", "/tmp/gh$ub's dir;rm");
+        var quoted = OperatingSystem.IsWindows()
+            ? Rules.PowerShellQuote("/tmp/gh$ub's dir;rm")
+            : Rules.ShellQuote("/tmp/gh$ub's dir;rm");
 
         Assert.Contains("watch --session ses_one --state ", command, StringComparison.Ordinal);
-        Assert.Contains("'/tmp/gh$ub'\\''s dir;rm'", command, StringComparison.Ordinal);
+        Assert.Contains(quoted, command, StringComparison.Ordinal);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.StartsWith("& ", command, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task ReviewsComeFromTheNewestPages()
+    {
+        var handler = new NewestReviewHandler();
+        var api = new GitHubApi(new HttpClient(handler));
+
+        var fetch = await api.GetPullAsync("acme/widget", 3, CancellationToken.None);
+
+        Assert.Equal([5L, 6L, 7L, 8L], fetch.Observation.Reviews.Select(item => item.Id).ToArray());
+        Assert.Equal(5, handler.ReviewRequests);
+        Assert.DoesNotContain(handler.Pages, page => page is 2 or 3 or 4);
     }
 
     [Fact]
@@ -342,6 +365,56 @@ public sealed class GitHubApiTests
             if (path.Contains("/issues/", StringComparison.Ordinal) && !url.Contains("page=2", StringComparison.Ordinal))
             {
                 response.Headers.TryAddWithoutValidation("Link", "<https://api.github.com/repos/acme/widget/issues/3/comments?per_page=100&page=2>; rel=\"next\"");
+            }
+
+            return Task.FromResult(response);
+        }
+    }
+
+    private sealed class NewestReviewHandler : HttpMessageHandler
+    {
+        public int ReviewRequests { get; private set; }
+
+        public List<int> Pages { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri?.AbsolutePath ?? "";
+            var query = request.RequestUri?.Query ?? "";
+            var page = 1;
+            foreach (var part in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part.StartsWith("page=", StringComparison.Ordinal))
+                {
+                    page = int.Parse(part["page=".Length..], System.Globalization.CultureInfo.InvariantCulture);
+                }
+            }
+
+            string body;
+            if (path.EndsWith("/reviews", StringComparison.Ordinal))
+            {
+                ReviewRequests++;
+                Pages.Add(page);
+                body = $$"""[{"id":{{page}},"user":{"login":"octocat"},"state":"COMMENTED","body":"review"}]""";
+            }
+            else if (path.Contains("comments", StringComparison.Ordinal))
+            {
+                body = "[]";
+            }
+            else
+            {
+                body = """{"state":"open","merged":false,"title":"Fan","html_url":"https://github.com/acme/widget/pull/3","head":{"sha":"abc123"}}""";
+            }
+
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            };
+            if (path.EndsWith("/reviews", StringComparison.Ordinal) && page == 1)
+            {
+                response.Headers.TryAddWithoutValidation(
+                    "Link",
+                    "<https://api.github.com/repos/acme/widget/pulls/3/reviews?per_page=100&page=2>; rel=\"next\", <https://api.github.com/repos/acme/widget/pulls/3/reviews?per_page=100&page=8>; rel=\"last\"");
             }
 
             return Task.FromResult(response);

@@ -146,7 +146,7 @@ public sealed record PullFetch(PrObservation Observation, bool Changed);
 
 public sealed record CiFetch(CiObservation Observation, bool Changed);
 
-public sealed record ConditionalBody(bool NotModified, string Body, string? NextUrl = null);
+public sealed record ConditionalBody(bool NotModified, string Body, string? NextUrl = null, string? LastUrl = null);
 
 public sealed class PendingCommit
 {

@@ -49,7 +49,7 @@ public sealed class ConditionalGet
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
     private readonly HttpClient _http;
     private readonly TokenProvider? _tokens;
-    private readonly Dictionary<string, (string Etag, string Body, string? NextUrl)> _cache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Etag, string Body, string? NextUrl, string? LastUrl)> _cache = new(StringComparer.Ordinal);
 
     public ConditionalGet(HttpClient http, TokenProvider? tokens = null)
     {
@@ -84,7 +84,8 @@ public sealed class ConditionalGet
                 continue;
             }
 
-            var nextUrl = NextUrl(response);
+            var nextUrl = LinkUrl(response, "next");
+            var lastUrl = LinkUrl(response, "last");
             if (response.StatusCode == HttpStatusCode.NotModified)
             {
                 if (!_cache.TryGetValue(url, out cached))
@@ -92,7 +93,7 @@ public sealed class ConditionalGet
                     throw new GitHubRequestException(304, "GitHub returned 304 without a cached body.");
                 }
 
-                return new ConditionalBody(true, cached.Body, nextUrl ?? cached.NextUrl);
+                return new ConditionalBody(true, cached.Body, nextUrl ?? cached.NextUrl, lastUrl ?? cached.LastUrl);
             }
 
             var body = await response.Content.ReadAsStringAsync(deadline.Token);
@@ -114,10 +115,10 @@ public sealed class ConditionalGet
             var etag = response.Headers.ETag?.Tag;
             if (!string.IsNullOrEmpty(etag))
             {
-                _cache[url] = (etag, body, nextUrl);
+                _cache[url] = (etag, body, nextUrl, lastUrl);
             }
 
-            return new ConditionalBody(false, body, nextUrl);
+            return new ConditionalBody(false, body, nextUrl, lastUrl);
         }
 
         throw new GitHubRequestException(401, "GitHub rejected the token.");
@@ -140,7 +141,7 @@ public sealed class ConditionalGet
         return DateTimeOffset.UtcNow.AddMinutes(1);
     }
 
-    private static string? NextUrl(HttpResponseMessage response)
+    private static string? LinkUrl(HttpResponseMessage response, string rel)
     {
         if (!response.Headers.TryGetValues("Link", out var values))
         {
@@ -157,19 +158,19 @@ public sealed class ConditionalGet
                     continue;
                 }
 
-                var next = false;
+                var matched = false;
                 for (var index = 1; index < pieces.Length; index++)
                 {
                     var parameter = pieces[index].Trim();
-                    if (parameter.Equals("rel=\"next\"", StringComparison.OrdinalIgnoreCase)
-                        || parameter.Equals("rel=next", StringComparison.OrdinalIgnoreCase))
+                    if (parameter.Equals("rel=\"" + rel + "\"", StringComparison.OrdinalIgnoreCase)
+                        || parameter.Equals("rel=" + rel, StringComparison.OrdinalIgnoreCase))
                     {
-                        next = true;
+                        matched = true;
                         break;
                     }
                 }
 
-                if (!next)
+                if (!matched)
                 {
                     continue;
                 }
@@ -214,7 +215,7 @@ public sealed class GitHubApi : IGitHubApi
         var root = RepoRoot(repo);
         var pull = await _get.GetAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}", token);
         var comments = await GetPagesAsync($"{root}/issues/{number.ToString(CultureInfo.InvariantCulture)}/comments?per_page=100&sort=created&direction=desc", token, cancellationToken);
-        var reviews = await GetPagesAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}/reviews?per_page=100", token, cancellationToken);
+        var reviews = await GetReviewPagesAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}/reviews?per_page=100", token, cancellationToken);
         var reviewComments = await _get.GetAsync($"{root}/pulls/{number.ToString(CultureInfo.InvariantCulture)}/comments?per_page=100&sort=created&direction=desc", token);
         var parsed = Require(pull.Body, AppJsonContext.Default.GhPull);
         var observation = new PrObservation(
@@ -291,6 +292,107 @@ public sealed class GitHubApi : IGitHubApi
         }
 
         return (pages.Count == 1 ? pages[0] : CombineArrays(pages), changed);
+    }
+
+    private async Task<(string Body, bool Changed)> GetReviewPagesAsync(string url, CancellationToken cancellationToken, CancellationToken callerToken)
+    {
+        var first = await _get.GetAsync(url, cancellationToken);
+        var lastPage = PageNumber(first.LastUrl);
+        if (lastPage is null or <= 1)
+        {
+            return (first.Body, !first.NotModified);
+        }
+
+        if (lastPage <= MaxListPages)
+        {
+            if (first.NextUrl is null)
+            {
+                return (first.Body, !first.NotModified);
+            }
+
+            var rest = await GetPagesAsync(first.NextUrl, cancellationToken, callerToken);
+            return (CombineArrays([first.Body, rest.Body]), !first.NotModified || rest.Changed);
+        }
+
+        var start = lastPage.Value - (MaxListPages - 1) + 1;
+        var pages = new List<string>();
+        var changed = false;
+        for (var page = start; page <= lastPage.Value; page++)
+        {
+            ConditionalBody body;
+            try
+            {
+                body = await _get.GetAsync(WithPage(first.LastUrl!, page), cancellationToken);
+            }
+            catch (OperationCanceledException) when (!callerToken.IsCancellationRequested && pages.Count > 0)
+            {
+                break;
+            }
+
+            pages.Add(body.Body);
+            changed |= !body.NotModified;
+        }
+
+        if (pages.Count == 0)
+        {
+            return (first.Body, !first.NotModified);
+        }
+
+        return (pages.Count == 1 ? pages[0] : CombineArrays(pages), changed);
+    }
+
+    private static int? PageNumber(string? url)
+    {
+        if (string.IsNullOrEmpty(url))
+        {
+            return null;
+        }
+
+        var query = url.IndexOf('?');
+        if (query < 0)
+        {
+            return null;
+        }
+
+        foreach (var part in url[(query + 1)..].Split('&'))
+        {
+            if (part.StartsWith("page=", StringComparison.Ordinal)
+                && int.TryParse(part["page=".Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var page)
+                && page > 0)
+            {
+                return page;
+            }
+        }
+
+        return null;
+    }
+
+    private static string WithPage(string url, int page)
+    {
+        var query = url.IndexOf('?');
+        var pageText = "page=" + page.ToString(CultureInfo.InvariantCulture);
+        if (query < 0)
+        {
+            return url + "?" + pageText;
+        }
+
+        var parts = url[(query + 1)..].Split('&');
+        var replaced = false;
+        for (var index = 0; index < parts.Length; index++)
+        {
+            if (parts[index].StartsWith("page=", StringComparison.Ordinal))
+            {
+                parts[index] = pageText;
+                replaced = true;
+            }
+        }
+
+        if (!replaced)
+        {
+            parts = [..parts, pageText];
+        }
+
+        return url[..(query + 1)] + string.Join('&', parts);
     }
 
     private static void ApplyStatusAggregate(List<CiCheck> combined, GhCommitStatus status)

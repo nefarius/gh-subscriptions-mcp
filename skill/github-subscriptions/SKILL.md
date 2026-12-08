@@ -24,7 +24,7 @@ Read `subscriptionId`, `sessionId`, and `watchCommand` from the result. `baselin
 
 ## Arm one watcher
 
-Run `watchCommand` in one background shell (`block_until_ms` 0). Set `notify_on_output` to:
+Run `watchCommand` in one background shell (`block_until_ms` 0). On Linux the command is for bash. On Windows it is for PowerShell, not Command Prompt. Set `notify_on_output` to:
 
 - pattern: `^GHSUB_EVENT <sessionId> ` (the returned session id, then one space)
 - reason: `GitHub subscription event`
