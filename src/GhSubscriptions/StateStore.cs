@@ -695,11 +695,14 @@ public sealed class StateStore
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static void RequireWindowsPrivateDirectory(string path)
     {
-        var broad = new[]
+        // Policy: only the current user, SYSTEM, and local Administrators (who can take any file anyway) may be
+        // granted access. CREATOR OWNER is a placeholder for the owner, not another principal.
+        var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+        var permitted = new[]
         {
-            System.Security.Principal.WellKnownSidType.WorldSid,
-            System.Security.Principal.WellKnownSidType.BuiltinUsersSid,
-            System.Security.Principal.WellKnownSidType.AuthenticatedUserSid
+            System.Security.Principal.WellKnownSidType.LocalSystemSid,
+            System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid,
+            System.Security.Principal.WellKnownSidType.CreatorOwnerSid
         };
         var rules = new DirectoryInfo(path).GetAccessControl()
             .GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier));
@@ -707,7 +710,8 @@ public sealed class StateStore
         {
             if (rule.AccessControlType == System.Security.AccessControl.AccessControlType.Allow
                 && rule.IdentityReference is System.Security.Principal.SecurityIdentifier sid
-                && broad.Any(kind => sid.IsWellKnown(kind)))
+                && !sid.Equals(user)
+                && !permitted.Any(kind => sid.IsWellKnown(kind)))
             {
                 throw new InvalidOperationException("State directory is not private: " + path);
             }

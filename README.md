@@ -93,7 +93,7 @@ State is stored in `%LOCALAPPDATA%\ghsub` on Windows and in `$XDG_STATE_HOME/ghs
 ## Trust model
 
 - One state root is one trust domain. Every MCP process that shares a root polls all of its subscriptions with that process's own GitHub credential. Use a separate root (`GHSUB_STATE_DIR`) for each GitHub credential or user, and never share a root between people.
-- The state root and its `sessions` directory must be private to the current user. ghsub creates them that way and refuses a pre-existing one that is open to others: group or other mode bits on Linux and macOS, and an allow rule for Everyone, Users, or Authenticated Users on Windows. A directory ghsub creates on Windows is limited to the current user and SYSTEM. Rules inherited from a pre-existing parent are not otherwise checked.
+- The state root and its `sessions` directory must be private to the current user. ghsub creates them that way and refuses a pre-existing one that is open to others: group or other mode bits on Linux and macOS, and, on Windows, an allow rule for anyone except the current user, SYSTEM, and local Administrators. A directory ghsub creates on Windows is limited to the current user and SYSTEM. Deny rules are not evaluated.
 - Session ids are routing labels, not secrets or accounts. `list_subscriptions`, `unsubscribe`, and `read_events` all require a session id, but anyone who can call the tools on a shared root can use any session id they know.
 - A captured baseline shows that polling works. It does not show that a watcher is running. Unsubscribe a session that you cannot watch.
 

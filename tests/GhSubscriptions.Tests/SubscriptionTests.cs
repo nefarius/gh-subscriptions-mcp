@@ -195,6 +195,7 @@ public sealed class GitHubApiTests
     {
         Assert.Equal("'/tmp/gh$ub'\\''s dir;rm'", Rules.ShellQuote("/tmp/gh$ub's dir;rm"));
         Assert.Equal("'C:\\gh$ub''s dir'", Rules.PowerShellQuote("C:\\gh$ub's dir"));
+        Assert.Equal("'C:\\it\u2019\u2019s \u2018\u2018a\u2018\u2018 \u201A\u201A \u201B\u201B'", Rules.PowerShellQuote("C:\\it\u2019s \u2018a\u2018 \u201A \u201B"));
 
         var command = WatchCommand.Format("Ses_One", "/tmp/gh$ub's dir;rm");
         var quoted = OperatingSystem.IsWindows()

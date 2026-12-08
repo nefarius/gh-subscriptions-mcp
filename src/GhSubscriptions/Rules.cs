@@ -145,8 +145,23 @@ public static class Rules
     public static string ShellQuote(string value) =>
         "'" + value.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
 
-    public static string PowerShellQuote(string value) =>
-        "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
+    // PowerShell ends a single-quoted string at U+0027 and also at the typographic single quotes U+2018 to U+201B.
+    // Doubling any of them keeps it as data.
+    public static string PowerShellQuote(string value)
+    {
+        var builder = new StringBuilder(value.Length + 2);
+        builder.Append('\'');
+        foreach (var ch in value)
+        {
+            builder.Append(ch);
+            if (ch is '\'' or '\u2018' or '\u2019' or '\u201A' or '\u201B')
+            {
+                builder.Append(ch);
+            }
+        }
+
+        return builder.Append('\'').ToString();
+    }
 
     public static int DefaultPollSeconds()
     {

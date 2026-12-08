@@ -110,8 +110,14 @@ public static class WatchRunner
                     // Announce the exit first, so a watcher started from here on is told to retry.
                     var retiring = store.RetiringPath(sessionId);
                     File.WriteAllText(retiring, "");
-                    offset = Emit(eventsPath, offset, offsetPath, sessionId, stdout, stderr);
-                    if (store.HasActive(sessionId, DateTimeOffset.UtcNow))
+                    var drained = Emit(eventsPath, offset, offsetPath, sessionId, stdout, stderr);
+                    var active = store.HasActive(sessionId, DateTimeOffset.UtcNow);
+                    // Drain again after the check: a result that closed a subscription meanwhile, or one the check
+                    // itself recovered from the journal, is already in the log and must still wake the chat.
+                    var late = Emit(eventsPath, drained, offsetPath, sessionId, stdout, stderr);
+                    var emitted = late != offset;
+                    offset = late;
+                    if (active || emitted)
                     {
                         File.Delete(retiring);
                         continue;
