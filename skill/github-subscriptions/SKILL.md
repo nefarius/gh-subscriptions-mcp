@@ -22,9 +22,11 @@ Call `subscribe_github_pr` or `subscribe_github_ci`.
 
 Read `subscriptionId`, `sessionId`, and `watchCommand` from the result. `expiresAt`, when present, is the deadline that will be enforced. Repeating a subscription keeps the earlier deadline. `baseline` is `captured` after the first poll. Existing comments are not delivered.
 
+If `baseline` is `captured`, call `list_subscriptions` for the returned `sessionId` before arming the watcher. If the subscription `status` is `closed`, report its `closeReason` (for example `merged` or `closed`) and do not arm the watcher.
+
 If `baseline` is `pending`, the first poll failed and monitoring is not ready. Do not tell the user you are waiting, and do not arm the watcher yet. Read the `warning`, then call `list_subscriptions` for the `sessionId` and check `status`:
 
-- `active`: repeat the same subscribe call. It reuses the subscription and polls again. Stop when `baseline` is `captured`. If it stays `pending` after a few tries, call `unsubscribe` with the `subscriptionId` and report the `warning`, so nothing keeps polling without a watcher.
+- `active`: repeat the same subscribe call, passing the returned `sessionId` every time. It reuses the subscription and polls again. Stop when `baseline` is `captured`. If it stays `pending` after a few tries, call `unsubscribe` with the `subscriptionId` and report the `warning`, so nothing keeps polling without a watcher.
 - `closed` (for example `not-found` or `expired`): fix the cause named in `closeReason` or `warning`, then create a new subscription.
 
 ## Arm one watcher
