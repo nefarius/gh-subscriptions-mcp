@@ -890,6 +890,41 @@ public sealed class PollerTests
     }
 
     [Fact]
+    public void NotFoundAfterTheDeadlineIsDiscardedAsExpired()
+    {
+        var root = Temp();
+        try
+        {
+            var store = new StateStore(root);
+            var polled = DateTimeOffset.UtcNow;
+            store.AddOrGet(new StoredSubscription
+            {
+                Id = "sub_late404",
+                SessionId = "ses_late404",
+                Kind = "ci",
+                Repo = "acme/widget",
+                Branch = "main",
+                Status = "active",
+                BaselineCaptured = true,
+                ExpiresAt = polled.AddSeconds(-5),
+                LastPollAt = polled.AddMinutes(-1),
+                CreatedAt = polled,
+                PollIntervalSeconds = 20
+            }, _ => false);
+
+            var closed = store.CloseIfUnchanged("sub_late404", polled.AddMinutes(-1), "not-found", "gone");
+
+            Assert.False(closed);
+            Assert.Equal("expired", store.Find("sub_late404")?.CloseReason);
+            Assert.Empty(store.ReadEvents("ses_late404", acknowledge: false, 10));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ConfirmSessionLeavesAnExpiredDeadlineForThePoller()
     {
         var root = Temp();

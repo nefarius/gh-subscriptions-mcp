@@ -56,11 +56,13 @@ public static class SetupCommand
         }
 
         JsonObject root;
+        string? original = null;
         if (File.Exists(configPath))
         {
+            original = File.ReadAllText(configPath);
             try
             {
-                root = JsonNode.Parse(File.ReadAllText(configPath), documentOptions: new JsonDocumentOptions
+                root = JsonNode.Parse(original, documentOptions: new JsonDocumentOptions
                 {
                     CommentHandling = JsonCommentHandling.Skip,
                     AllowTrailingCommas = true
@@ -118,7 +120,16 @@ public static class SetupCommand
 
         if (!configured)
         {
-            WriteConfig(configPath, root);
+            try
+            {
+                WriteConfig(configPath, root, original);
+            }
+            catch (IOException ex)
+            {
+                error.WriteLine(ex.Message);
+                return 1;
+            }
+
             output.WriteLine("Registered the MCP server in " + configPath);
         }
         else
@@ -158,7 +169,7 @@ public static class SetupCommand
         return arg == "mcp";
     }
 
-    private static void WriteConfig(string path, JsonObject root)
+    private static void WriteConfig(string path, JsonObject root, string? original)
     {
         var directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(directory))
@@ -174,27 +185,86 @@ public static class SetupCommand
 
         var text = Encoding.UTF8.GetString(stream.ToArray()) + "\n";
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-        {
-            // The file can hold credentials: it is created with its final mode, never wider and never chmodded later.
-            options.UnixCreateMode = File.Exists(path)
-                ? File.GetUnixFileMode(path)
-                : UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        }
-
-        using (var file = new FileStream(temporary, options))
+        using (var file = CreatePrivateTemporary(temporary, path))
         using (var writerOut = new StreamWriter(file, new UTF8Encoding(false)))
         {
             writerOut.Write(text);
         }
 
-        if (File.Exists(path))
+        try
         {
-            File.Copy(path, path + ".ghsub.bak", overwrite: true);
+            // Another program may have edited the file since it was read. Do not replace it with stale contents.
+            var current = File.Exists(path) ? File.ReadAllText(path) : null;
+            if (!string.Equals(current, original, StringComparison.Ordinal))
+            {
+                throw new IOException(path + " changed while ghsub setup was running. Nothing was replaced; run setup again.");
+            }
+
+            if (File.Exists(path))
+            {
+                File.Copy(path, path + ".ghsub.bak", overwrite: true);
+            }
+
+            File.Move(temporary, path, overwrite: true);
+        }
+        catch
+        {
+            File.Delete(temporary);
+            throw;
+        }
+    }
+
+    // The file can hold credentials, so it is created with its final access from the start and never widened later.
+    private static FileStream CreatePrivateTemporary(string temporary, string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return CreateWindowsTemporary(temporary, path);
         }
 
-        File.Move(temporary, path, overwrite: true);
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+        {
+            options.UnixCreateMode = File.Exists(path)
+                ? File.GetUnixFileMode(path)
+                : UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        return new FileStream(temporary, options);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static FileStream CreateWindowsTemporary(string temporary, string path)
+    {
+        System.Security.AccessControl.FileSecurity security;
+        if (File.Exists(path))
+        {
+            // Carry the original's access rules, including whether it blocks inheritance.
+            security = new FileInfo(path).GetAccessControl(System.Security.AccessControl.AccessControlSections.Access);
+        }
+        else
+        {
+            var user = System.Security.Principal.WindowsIdentity.GetCurrent().User
+                ?? throw new InvalidOperationException("Cannot determine the current Windows user.");
+            var system = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
+            security = new System.Security.AccessControl.FileSecurity();
+            security.SetAccessRuleProtection(true, false);
+            foreach (var identity in new[] { user, system })
+            {
+                security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                    identity,
+                    System.Security.AccessControl.FileSystemRights.FullControl,
+                    System.Security.AccessControl.AccessControlType.Allow));
+            }
+        }
+
+        return new FileInfo(temporary).Create(
+            FileMode.CreateNew,
+            System.Security.AccessControl.FileSystemRights.WriteData | System.Security.AccessControl.FileSystemRights.AppendData,
+            FileShare.None,
+            4096,
+            FileOptions.None,
+            security);
     }
 
     private static string? ReadSkill()

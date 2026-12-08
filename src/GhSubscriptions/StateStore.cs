@@ -91,6 +91,12 @@ public sealed class StateStore
                 return false;
             }
 
+            // A not-found that arrives after the deadline is discarded like any other late result.
+            if (CloseIfExpired(item, state, DateTimeOffset.UtcNow))
+            {
+                return false;
+            }
+
             item.Status = "closed";
             item.CloseReason = reason;
             var events = new List<StoredEvent>();

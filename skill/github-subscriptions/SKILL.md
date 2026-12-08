@@ -38,7 +38,12 @@ Run `watchCommand` in one background shell (`block_until_ms` 0). On Linux the co
 
 Do not start a second watcher for that session. A duplicate exits 0 and prints `watcher already running`.
 
-Before ending the turn, check the shell a few seconds later. If it exited with code 2 (`watcher is exiting; start it again`), run `watchCommand` again. If it exited with code 1, the watcher could not start: report the message, call `unsubscribe` with the `sessionId` and `subscriptionId`, and do not say you are waiting.
+Before ending the turn, check the shell a few seconds later:
+
+- Still running: a watcher is active. Say you are waiting.
+- Exit code 2 (`watcher is exiting; start it again`): run `watchCommand` again and check again.
+- Exit code 1: the watcher could not start. Report the message, then either fix the cause and run `watchCommand` again, or call `list_subscriptions` for the `sessionId` and `unsubscribe` every active subscription listed, not only the current one. Do not say you are waiting.
+- Exit code 0: either another watcher already owns the session (`watcher already running`) or the session has no active subscription left. Call `list_subscriptions` for the `sessionId`. If a subscription is `active`, a watcher is running, so say you are waiting. If none is active, run the On wake steps below to read any queued events, report the `closeReason`, and do not say you are waiting.
 
 Then end the turn. State the pull request or branch you are waiting on.
 
