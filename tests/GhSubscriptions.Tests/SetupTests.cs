@@ -139,10 +139,10 @@ public sealed class SetupTests
         try
         {
             var store = new StateStore(dir);
-            Directory.CreateDirectory(store.LockPath("ses_lock"));
+            Directory.CreateDirectory(store.LockPath("ses_lockfail"));
             var error = new StringWriter();
 
-            var code = await WatchRunner.RunAsync(dir, "ses_lock", new StringWriter(), error, TimeSpan.FromMilliseconds(50), CancellationToken.None);
+            var code = await WatchRunner.RunAsync(dir, "ses_lockfail", new StringWriter(), error, TimeSpan.FromMilliseconds(50), CancellationToken.None);
 
             Assert.Equal(1, code);
             Assert.DoesNotContain("already running", error.ToString(), StringComparison.Ordinal);
