@@ -41,7 +41,9 @@ public static class CiMachine
         var events = new List<PendingEvent>();
         if (deliver)
         {
-            var names = string.Join(", ", failed.Select(check => check.Name));
+            var names = string.Join(", ", failed
+                .GroupBy(check => check.Name, StringComparer.Ordinal)
+                .Select(group => group.Count() == 1 ? group.Key : group.Key + " (x" + group.Count().ToString(System.Globalization.CultureInfo.InvariantCulture) + ")"));
             var shortSha = observation.HeadSha.Length > 7 ? observation.HeadSha[..7] : observation.HeadSha;
             var summary = outcome == "failure"
                 ? $"CI failed on {repo}@{observation.Branch}: {Rules.OneLine(names, 180)}"

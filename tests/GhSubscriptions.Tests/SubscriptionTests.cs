@@ -88,6 +88,14 @@ public sealed class CiMachineTests
     [Fact]
     public void FailureAlwaysDeliversAndRepeatedSuccessDoesNot()
     {
+        var repeated = CiMachine.Step(
+            Cursor(),
+            Observation("sha-r", [Check("Dependabot", "failure"), Check("Dependabot", "failure"), Check("lint", "failure"), Check("build", "success")]),
+            "acme/widget");
+        var repeatedSummary = Assert.Single(repeated.Events).Summary;
+        Assert.Contains("Dependabot (x2), lint", repeatedSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("Dependabot, Dependabot", repeatedSummary, StringComparison.Ordinal);
+
         var failed = CiMachine.Step(Cursor(), Observation("sha-a", [Check("build", "failure"), Check("lint", "success")]), "acme/widget");
         var recovered = CiMachine.Step(failed.Cursor, Observation("sha-a", [Check("build", "success"), Check("lint", "success")]), "acme/widget");
         var greenAgain = CiMachine.Step(recovered.Cursor, Observation("sha-b", [Check("build", "success")]), "acme/widget");
