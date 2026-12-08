@@ -39,6 +39,59 @@ public sealed class SetupTests
     }
 
     [Fact]
+    public void SetupKeepsTheEnvOfAnExistingEntryWhenTheBinaryMoves()
+    {
+        var dir = NewDir();
+        try
+        {
+            var config = Path.Combine(dir, "mcp.json");
+            File.WriteAllText(config, """{"mcpServers":{"gh-subscriptions":{"command":"/old/ghsub","args":["mcp"],"env":{"GHSUB_STATE_DIR":"/keep","GH_TOKEN":"secret"},"timeout":5}}}""");
+            var output = new StringWriter();
+
+            var code = SetupCommand.Apply("/new/ghsub", config, Path.Combine(dir, "skill"), dryRun: false, output, new StringWriter());
+            var entry = JsonNode.Parse(File.ReadAllText(config))!["mcpServers"]!["gh-subscriptions"]!;
+
+            Assert.Equal(0, code);
+            Assert.Equal("/new/ghsub", entry["command"]!.GetValue<string>());
+            Assert.Equal("/keep", entry["env"]!["GHSUB_STATE_DIR"]!.GetValue<string>());
+            Assert.Equal("secret", entry["env"]!["GH_TOKEN"]!.GetValue<string>());
+            Assert.Equal(5, entry["timeout"]!.GetValue<int>());
+            Assert.DoesNotContain("secret", output.ToString(), StringComparison.Ordinal);
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            {
+                Assert.Empty(Directory.GetFiles(dir, "*.tmp"));
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void NewConfigIsCreatedPrivate()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var dir = NewDir();
+        try
+        {
+            var config = Path.Combine(dir, "mcp.json");
+
+            SetupCommand.Apply("/opt/ghsub/ghsub", config, Path.Combine(dir, "skill"), dryRun: false, new StringWriter(), new StringWriter());
+
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(config));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void SetupLeavesAnUnreadableConfigAlone()
     {
         var dir = NewDir();

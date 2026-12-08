@@ -94,14 +94,17 @@ public static class SetupCommand
         var configured = IsConfigured(servers[ServerName], binary);
         if (!configured)
         {
-            var entry = new JsonObject
-            {
-                ["command"] = JsonValue.Create(binary)
-            };
+            // Keep the rest of an existing entry, such as its env block and options. Only the launch changes.
+            var existing = servers[ServerName] as JsonObject;
+            var entry = existing ?? new JsonObject();
             var arguments = new JsonArray();
             arguments.Add((JsonNode?)JsonValue.Create("mcp"));
+            entry["command"] = JsonValue.Create(binary);
             entry["args"] = arguments;
-            servers[ServerName] = entry;
+            if (existing is null)
+            {
+                servers[ServerName] = entry;
+            }
         }
 
         var skillPath = Path.Combine(skillDir, "SKILL.md");
@@ -171,13 +174,19 @@ public static class SetupCommand
 
         var text = Encoding.UTF8.GetString(stream.ToArray()) + "\n";
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        File.WriteAllText(temporary, text, new UTF8Encoding(false));
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
         {
-            // The file can hold credentials: keep its mode, or start private.
-            File.SetUnixFileMode(temporary, File.Exists(path)
+            // The file can hold credentials: it is created with its final mode, never wider and never chmodded later.
+            options.UnixCreateMode = File.Exists(path)
                 ? File.GetUnixFileMode(path)
-                : UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                : UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        using (var file = new FileStream(temporary, options))
+        using (var writerOut = new StreamWriter(file, new UTF8Encoding(false)))
+        {
+            writerOut.Write(text);
         }
 
         if (File.Exists(path))

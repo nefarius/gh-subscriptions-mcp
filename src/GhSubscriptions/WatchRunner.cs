@@ -43,9 +43,9 @@ public static class WatchRunner
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // Contention means the lock file exists and another process holds it. Anything else, such as a
-                // full disk or a denied path, means no watcher owns the session.
-                if (ex is not IOException || !File.Exists(store.LockPath(sessionId)))
+                // Contention is a sharing or lock violation raised for the lock itself. Anything else, such as a
+                // full disk, a read-only filesystem, or a denied path, means no watcher owns the session.
+                if (!IsContention(ex))
                 {
                     stderr.WriteLine("cannot take the watcher lock: " + ex.Message);
                     return 1;
@@ -156,6 +156,23 @@ public static class WatchRunner
                 HeldSessions.Remove(sessionId);
             }
         }
+    }
+
+    private static bool IsContention(Exception ex)
+    {
+        if (ex is not IOException)
+        {
+            return false;
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            // ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION.
+            return (ex.HResult & 0xFFFF) is 32 or 33;
+        }
+
+        // On Unix a held exclusive lock surfaces as EWOULDBLOCK, which is 11 on Linux and 35 on macOS.
+        return ex.HResult == (OperatingSystem.IsMacOS() ? 35 : 11);
     }
 
     private static long Emit(

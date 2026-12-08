@@ -79,17 +79,38 @@ public sealed class StateStore
         });
     }
 
-    public bool CloseIfUnchanged(string id, DateTimeOffset? expectedLastPoll, string reason)
+    // A watcher is waiting on a wake line, so a close the poller decides on must queue an event for it.
+    public bool CloseIfUnchanged(string id, DateTimeOffset? expectedLastPoll, string reason, string? summary = null)
     {
-        return Update(id, item =>
+        return WithLock(() =>
         {
-            if (item.Status == "closed" || item.LastPollAt != expectedLastPoll)
+            var state = Load();
+            var item = state.Subscriptions.FirstOrDefault(candidate => candidate.Id == id);
+            if (item is null || item.Status == "closed" || item.LastPollAt != expectedLastPoll)
             {
                 return false;
             }
 
             item.Status = "closed";
             item.CloseReason = reason;
+            var events = new List<StoredEvent>();
+            if (summary is not null && item.BaselineCaptured)
+            {
+                events.Add(new StoredEvent
+                {
+                    Id = Ids.New("evt_"),
+                    SessionId = item.SessionId,
+                    SubscriptionId = item.Id,
+                    Kind = "subscription_closed",
+                    Summary = summary,
+                    PayloadJson = JsonSerializer.Serialize(
+                        new ClosedPayload(item.Repo, item.PullNumber, item.Branch, reason),
+                        AppJsonContext.Default.ClosedPayload),
+                    CreatedAt = DateTimeOffset.UtcNow
+                });
+            }
+
+            Commit(state, events);
             return true;
         });
     }

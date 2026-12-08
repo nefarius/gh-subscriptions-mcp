@@ -88,6 +88,8 @@ public sealed class AckFile
     public List<string> Ids { get; set; } = [];
 }
 
+public sealed record ClosedPayload(string Repo, int? PullNumber, string? Branch, string Reason);
+
 public sealed record PrComment(long Id, string? Author, string? Url, string? Body);
 
 public sealed record PrReview(long Id, string? Author, string? Url, string? State, string? Body);

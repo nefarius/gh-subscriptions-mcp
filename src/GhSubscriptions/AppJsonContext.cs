@@ -19,6 +19,7 @@ namespace GhSubscriptions;
 [JsonSerializable(typeof(ReviewCommentPayload))]
 [JsonSerializable(typeof(PullStatePayload))]
 [JsonSerializable(typeof(CiPayload))]
+[JsonSerializable(typeof(ClosedPayload))]
 [JsonSerializable(typeof(CiFailedCheck))]
 [JsonSerializable(typeof(Sentinel))]
 [JsonSerializable(typeof(GhRepo))]

@@ -99,7 +99,10 @@ public sealed class Poller
         }
         catch (GitHubNotFoundException ex)
         {
-            _store.CloseIfUnchanged(id, snapshot.LastPollAt, "not-found");
+            var target = snapshot.Kind == "pr"
+                ? snapshot.Repo + "#" + (snapshot.PullNumber ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : snapshot.Repo + "@" + snapshot.Branch;
+            _store.CloseIfUnchanged(id, snapshot.LastPollAt, "not-found", $"Subscription to {target} closed: GitHub reports it as not found or not accessible.");
             return ex.Message;
         }
         catch (GitHubRateLimitException ex)

@@ -38,6 +38,8 @@ Run `watchCommand` in one background shell (`block_until_ms` 0). On Linux the co
 
 Do not start a second watcher for that session. A duplicate exits 0 and prints `watcher already running`.
 
+Before ending the turn, check the shell a few seconds later. If it exited with code 2 (`watcher is exiting; start it again`), run `watchCommand` again. If it exited with code 1, the watcher could not start: report the message, call `unsubscribe` with the `sessionId` and `subscriptionId`, and do not say you are waiting.
+
 Then end the turn. State the pull request or branch you are waiting on.
 
 ## On wake

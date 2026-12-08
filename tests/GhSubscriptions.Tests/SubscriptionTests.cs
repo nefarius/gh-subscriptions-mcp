@@ -855,6 +855,41 @@ public sealed class PollerTests
     }
 
     [Fact]
+    public async Task NotFoundAfterABaselineQueuesAClosingEvent()
+    {
+        var root = Temp();
+        try
+        {
+            var store = new StateStore(root);
+            var polled = DateTimeOffset.UtcNow;
+            store.AddOrGet(new StoredSubscription
+            {
+                Id = "sub_gone",
+                SessionId = "ses_gone",
+                Kind = "pr",
+                Repo = "acme/widget",
+                PullNumber = 4,
+                Status = "active",
+                BaselineCaptured = true,
+                LastPollAt = polled.AddMinutes(-1),
+                CreatedAt = polled,
+                PollIntervalSeconds = 20
+            }, _ => false);
+            var poller = new Poller(store, new FakeGitHub { Error = new GitHubNotFoundException("https://api.github.com/missing") });
+
+            await poller.PollAsync("sub_gone", CancellationToken.None);
+            var events = store.ReadEvents("ses_gone", acknowledge: false, 10);
+
+            Assert.Equal("closed", store.Find("sub_gone")?.Status);
+            Assert.Equal("subscription_closed", Assert.Single(events).Kind);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ConfirmSessionLeavesAnExpiredDeadlineForThePoller()
     {
         var root = Temp();
