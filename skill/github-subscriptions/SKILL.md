@@ -43,7 +43,7 @@ Before ending the turn, check the shell a few seconds later:
 - Still running: a watcher is active. Say you are waiting.
 - Exit code 2 (`watcher is exiting; start it again`): run `watchCommand` again and check again.
 - Exit code 1: the watcher could not start. Report the message, then either fix the cause and run `watchCommand` again, or call `list_subscriptions` for the `sessionId` and `unsubscribe` every active subscription listed, not only the current one. Do not say you are waiting.
-- Exit code 0: either another watcher already owns the session (`watcher already running`) or the session has no active subscription left. Call `list_subscriptions` for the `sessionId`. If a subscription is `active`, a watcher is running, so say you are waiting. If none is active, run the On wake steps below to read any queued events, report the `closeReason`, and do not say you are waiting.
+- Exit code 0: read the shell output. If it printed `watcher already running`, another watcher owns the session, so say you are waiting. Otherwise the watcher found no active subscription and left (it may have closed, or expired before the watcher started). Do not infer a running watcher from a subscription's `status` or `expiresAt`. Run the On wake steps below to read any queued events, call `list_subscriptions` for the `sessionId` to report each `closeReason`, and do not say you are waiting.
 
 Then end the turn. State the pull request or branch you are waiting on.
 

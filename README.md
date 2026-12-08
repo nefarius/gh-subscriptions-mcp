@@ -92,6 +92,10 @@ Check the token without printing it:
 
 State is stored in `%LOCALAPPDATA%\ghsub` on Windows and in `$XDG_STATE_HOME/ghsub` or `~/.local/state/ghsub` on Linux. `GHSUB_STATE_DIR` overrides that directory. The watch command returned by a subscription includes the directory that server is using. `GHSUB_POLL_SECONDS` sets the default interval from 5 to 3600. The default is 20.
 
+## Setup limits
+
+`ghsub setup` rewrites `mcp.json` by replacing the file, after it re-reads the file and finds it unchanged. A program that edits the file in the few milliseconds between that check and the replacement can lose its edit, because other programs do not honour a lock. Do not run `setup` while another tool is writing the file. The `.ghsub.bak` copy is the previous file as setup last saw it.
+
 ## Trust model
 
 - One state root is one trust domain. Every MCP process that shares a root polls all of its subscriptions with that process's own GitHub credential. Use a separate root (`GHSUB_STATE_DIR`) for each GitHub credential or user, and never share a root between people.
