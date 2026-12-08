@@ -758,6 +758,94 @@ public sealed class PollerTests
     }
 
     [Fact]
+    public async Task UnsubscribeOnlyClosesTheCallersOwnSubscription()
+    {
+        var root = Temp();
+        try
+        {
+            var store = new StateStore(root);
+            var poller = new Poller(store, new FakeGitHub
+            {
+                Pull = new PrObservation("open", false, "sha", "Fan", "https://example.test", [], [], [])
+            });
+            var host = new AppHost(store, poller);
+            var created = await host.SubscribePrAsync(new PrSubscribeInput(null, "acme/widget", 11, "ses_owner", null, false, 20), CancellationToken.None);
+
+            Assert.False(host.Unsubscribe("ses_other", created.SubscriptionId).Removed);
+            Assert.Equal("active", store.Find(created.SubscriptionId)?.Status);
+            Assert.True(host.Unsubscribe("SES_OWNER", created.SubscriptionId).Removed);
+            Assert.Equal("closed", store.Find(created.SubscriptionId)?.Status);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CancelledWatcherStartupKeepsTheGeneratedDeadline()
+    {
+        var root = Temp();
+        try
+        {
+            var store = new StateStore(root);
+            store.AddOrGet(new StoredSubscription
+            {
+                Id = "sub_gen",
+                SessionId = "ses_gen",
+                Kind = "ci",
+                Repo = "acme/widget",
+                Branch = "main",
+                Status = "active",
+                PendingConfirmation = true,
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(30),
+                CreatedAt = DateTimeOffset.UtcNow,
+                PollIntervalSeconds = 20
+            }, _ => false);
+            using var cancellation = new CancellationTokenSource();
+            cancellation.Cancel();
+
+            var code = await WatchRunner.RunAsync(root, "ses_gen", new StringWriter(), new StringWriter(), TimeSpan.FromMilliseconds(50), cancellation.Token);
+            var stored = store.Find("sub_gen");
+
+            Assert.Equal(0, code);
+            Assert.True(stored?.PendingConfirmation);
+            Assert.NotNull(stored?.ExpiresAt);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void LinkAliasesShareOneStateIdentity()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var root = Temp();
+        var alias = root + "-alias";
+        try
+        {
+            Directory.CreateSymbolicLink(alias, root);
+
+            Assert.Equal(StateStore.CanonicalDirectory(root), StateStore.CanonicalDirectory(alias));
+        }
+        finally
+        {
+            if (Directory.Exists(alias))
+            {
+                Directory.Delete(alias);
+            }
+
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ConfirmSessionLeavesAnExpiredDeadlineForThePoller()
     {
         var root = Temp();

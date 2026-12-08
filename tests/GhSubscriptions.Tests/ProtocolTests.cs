@@ -104,7 +104,7 @@ public sealed class ProtocolTests
 
         public ListResponse List(string? sessionId) => new();
 
-        public UnsubscribeResponse Unsubscribe(string subscriptionId) => new(true);
+        public UnsubscribeResponse Unsubscribe(string sessionId, string subscriptionId) => new(true);
 
         public string ReadEvents(string sessionId, bool acknowledge, int limit, IReadOnlyList<string>? acknowledgeIds = null) => """{"sessionId":"ses_one","events":[]}""";
     }

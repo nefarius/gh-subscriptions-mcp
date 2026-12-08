@@ -8,7 +8,7 @@ public interface IMcpHost
 
     ListResponse List(string? sessionId);
 
-    UnsubscribeResponse Unsubscribe(string subscriptionId);
+    UnsubscribeResponse Unsubscribe(string sessionId, string subscriptionId);
 
     string ReadEvents(string sessionId, bool acknowledge, int limit, IReadOnlyList<string>? acknowledgeIds = null);
 }
@@ -132,11 +132,22 @@ public sealed class AppHost : IMcpHost
         return response;
     }
 
-    public UnsubscribeResponse Unsubscribe(string subscriptionId)
+    public UnsubscribeResponse Unsubscribe(string sessionId, string subscriptionId)
     {
+        if (!Rules.IsSession(sessionId))
+        {
+            throw new ArgumentException("sessionId must be 3-64 letters, digits, '_' or '-'.");
+        }
+
         if (string.IsNullOrWhiteSpace(subscriptionId))
         {
             throw new ArgumentException("subscriptionId is required.");
+        }
+
+        var found = _store.Find(subscriptionId);
+        if (found is null || !Rules.SameSession(found.SessionId, sessionId))
+        {
+            return new UnsubscribeResponse(false);
         }
 
         return new UnsubscribeResponse(_store.Close(subscriptionId, "unsubscribed"));

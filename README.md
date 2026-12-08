@@ -90,6 +90,13 @@ Check the token without printing it:
 
 State is stored in `%LOCALAPPDATA%\ghsub` on Windows and in `$XDG_STATE_HOME/ghsub` or `~/.local/state/ghsub` on Linux. `GHSUB_STATE_DIR` overrides that directory. The watch command returned by a subscription includes the directory that server is using. `GHSUB_POLL_SECONDS` sets the default interval from 5 to 3600. The default is 20.
 
+## Trust model
+
+- One state root is one trust domain. Every MCP process that shares a root polls all of its subscriptions with that process's own GitHub credential. Use a separate root (`GHSUB_STATE_DIR`) for each GitHub credential or user, and never share a root between people.
+- The state root and its `sessions` directory must be private to the current user. ghsub creates them that way and refuses a pre-existing one that is open to others: group or other mode bits on Linux and macOS, and an allow rule for Everyone, Users, or Authenticated Users on Windows. A directory ghsub creates on Windows is limited to the current user and SYSTEM. Rules inherited from a pre-existing parent are not otherwise checked.
+- Session ids are routing labels, not secrets or accounts. `list_subscriptions`, `unsubscribe`, and `read_events` all require a session id, but anyone who can call the tools on a shared root can use any session id they know.
+- A captured baseline shows that polling works. It does not show that a watcher is running. Unsubscribe a session that you cannot watch.
+
 ## Build
 
 From a clean tree, with the SDK selected by `global.json`:

@@ -387,7 +387,8 @@ public sealed class StateStore
 
     private bool CloseIfExpired(StoredSubscription item, SubscriptionFile state, DateTimeOffset now)
     {
-        if (item.ExpiresAt is not { } expires || expires > now)
+        // Compare against the clock under the lock, not the time the poller captured before waiting for it.
+        if (item.ExpiresAt is not { } expires || expires > DateTimeOffset.UtcNow)
         {
             return false;
         }
@@ -591,12 +592,69 @@ public sealed class StateStore
 
     private static Mutex CreateMutex(string root)
     {
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(root))));
+        var identity = CanonicalDirectory(root);
+        if (OperatingSystem.IsWindows())
+        {
+            identity = identity.ToUpperInvariant();
+        }
+
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
         return new Mutex(false, "ghsub-" + hash);
+    }
+
+    // Two paths to one directory, such as a symbolic-link alias, must share one lock.
+    public static string CanonicalDirectory(string path)
+    {
+        var current = Path.GetFullPath(path);
+        for (var round = 0; round < 40; round++)
+        {
+            var root = Path.GetPathRoot(current) ?? "";
+            var resolved = root;
+            var changed = false;
+            foreach (var part in current[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+            {
+                resolved = Path.Combine(resolved, part);
+                try
+                {
+                    var target = new DirectoryInfo(resolved).ResolveLinkTarget(true);
+                    if (target is not null)
+                    {
+                        resolved = target.FullName;
+                        changed = true;
+                    }
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
+
+            current = resolved;
+            if (!changed)
+            {
+                break;
+            }
+        }
+
+        return current;
     }
 
     private static void EnsurePrivateDirectory(string path)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            if (!Directory.Exists(path))
+            {
+                Directory.CreateDirectory(path);
+                ProtectWindowsDirectory(path);
+            }
+
+            RequirePrivateDirectory(path);
+            return;
+        }
+
         if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
         {
             Directory.CreateDirectory(path);
@@ -612,8 +670,58 @@ public sealed class StateStore
         RequirePrivateDirectory(path);
     }
 
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void ProtectWindowsDirectory(string path)
+    {
+        var user = System.Security.Principal.WindowsIdentity.GetCurrent().User
+            ?? throw new InvalidOperationException("Cannot determine the current Windows user.");
+        var system = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
+        var inherit = System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit;
+        var security = new System.Security.AccessControl.DirectorySecurity();
+        security.SetAccessRuleProtection(true, false);
+        foreach (var identity in new[] { user, system })
+        {
+            security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                identity,
+                System.Security.AccessControl.FileSystemRights.FullControl,
+                inherit,
+                System.Security.AccessControl.PropagationFlags.None,
+                System.Security.AccessControl.AccessControlType.Allow));
+        }
+
+        new DirectoryInfo(path).SetAccessControl(security);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void RequireWindowsPrivateDirectory(string path)
+    {
+        var broad = new[]
+        {
+            System.Security.Principal.WellKnownSidType.WorldSid,
+            System.Security.Principal.WellKnownSidType.BuiltinUsersSid,
+            System.Security.Principal.WellKnownSidType.AuthenticatedUserSid
+        };
+        var rules = new DirectoryInfo(path).GetAccessControl()
+            .GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier));
+        foreach (System.Security.AccessControl.FileSystemAccessRule rule in rules)
+        {
+            if (rule.AccessControlType == System.Security.AccessControl.AccessControlType.Allow
+                && rule.IdentityReference is System.Security.Principal.SecurityIdentifier sid
+                && broad.Any(kind => sid.IsWellKnown(kind)))
+            {
+                throw new InvalidOperationException("State directory is not private: " + path);
+            }
+        }
+    }
+
     private static void RequirePrivateDirectory(string path)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            RequireWindowsPrivateDirectory(path);
+            return;
+        }
+
         if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
         {
             return;

@@ -82,6 +82,13 @@ public static class WatchRunner
             watcher.Changed += onChange;
             watcher.Created += onChange;
             watcher.EnableRaisingEvents = true;
+            if (cancellationToken.IsCancellationRequested)
+            {
+                // Never serving this session, so its generated deadline must stay.
+                Retire(ref lockStream, sessionId, store.RetiringPath(sessionId));
+                return 0;
+            }
+
             store.ConfirmSession(sessionId);
             using var registration = cancellationToken.Register(() =>
             {
@@ -100,8 +107,17 @@ public static class WatchRunner
                 offset = Emit(eventsPath, offset, offsetPath, sessionId, stdout, stderr);
                 if (!store.HasActive(sessionId, DateTimeOffset.UtcNow))
                 {
-                    Emit(eventsPath, offset, offsetPath, sessionId, stdout, stderr);
-                    Retire(ref lockStream, sessionId, store.RetiringPath(sessionId));
+                    // Announce the exit first, so a watcher started from here on is told to retry.
+                    var retiring = store.RetiringPath(sessionId);
+                    File.WriteAllText(retiring, "");
+                    offset = Emit(eventsPath, offset, offsetPath, sessionId, stdout, stderr);
+                    if (store.HasActive(sessionId, DateTimeOffset.UtcNow))
+                    {
+                        File.Delete(retiring);
+                        continue;
+                    }
+
+                    Retire(ref lockStream, sessionId, retiring);
                     return 0;
                 }
 
