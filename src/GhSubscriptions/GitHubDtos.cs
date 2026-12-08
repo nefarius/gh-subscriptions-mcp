@@ -127,6 +127,9 @@ public sealed class GhCheckRun
 
 public sealed class GhCheckRuns
 {
+    [JsonPropertyName("total_count")]
+    public int? TotalCount { get; set; }
+
     [JsonPropertyName("check_runs")]
     public List<GhCheckRun>? CheckRuns { get; set; }
 }

@@ -268,6 +268,37 @@ public sealed class GitHubApiTests
         Assert.False(cancelledStep.Close);
     }
 
+    [Fact]
+    public async Task TruncatedCheckRunsDoNotCountAsSuccess()
+    {
+        var byCount = new StatusHandler
+        {
+            ChecksJson = """{"total_count":101,"check_runs":[{"name":"build","status":"completed","conclusion":"success"}]}""",
+            StatusJson = """{"state":"success","statuses":[]}"""
+        };
+        var byLink = new StatusHandler
+        {
+            ChecksJson = """{"check_runs":[{"name":"build","status":"completed","conclusion":"success"}]}""",
+            StatusJson = """{"state":"success","statuses":[]}""",
+            ChecksLink = "<https://api.github.com/repos/acme/widget/commits/abc123/check-runs?per_page=100&page=2>; rel=\"next\""
+        };
+        var failed = new StatusHandler
+        {
+            ChecksJson = """{"total_count":101,"check_runs":[{"name":"build","status":"completed","conclusion":"failure"}]}""",
+            StatusJson = """{"state":"success","statuses":[]}"""
+        };
+
+        var countStep = await Ci("acme/widget", byCount);
+        var linkStep = await Ci("acme/widget", byLink);
+        var failedStep = await Ci("acme/widget", failed);
+
+        Assert.Empty(countStep.Events);
+        Assert.False(countStep.Close);
+        Assert.Empty(linkStep.Events);
+        Assert.False(linkStep.Close);
+        Assert.Equal("ci_failure", Assert.Single(failedStep.Events).Kind);
+    }
+
     private static async Task<CiStep> Ci(string repo, HttpMessageHandler handler)
     {
         var api = new GitHubApi(new HttpClient(handler));
@@ -463,20 +494,29 @@ public sealed class GitHubApiTests
 
         public string StatusJson { get; set; } = """{"state":"pending","statuses":[]}""";
 
+        public string? ChecksLink { get; set; }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri?.AbsolutePath ?? "";
+            var checks = path.Contains("check-runs", StringComparison.Ordinal);
             var body = path.EndsWith("/status", StringComparison.Ordinal)
                 ? StatusJson
-                : path.Contains("check-runs", StringComparison.Ordinal)
+                : checks
                     ? ChecksJson
                     : path.Contains("/branches/", StringComparison.Ordinal)
                         ? """{"commit":{"sha":"abc123"}}"""
                         : """{"default_branch":"master"}""";
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(body, Encoding.UTF8, "application/json")
-            });
+            };
+            if (checks && ChecksLink is not null)
+            {
+                response.Headers.TryAddWithoutValidation("Link", ChecksLink);
+            }
+
+            return Task.FromResult(response);
         }
     }
 
@@ -636,6 +676,40 @@ public sealed class PollerTests
             Assert.Null(confirmed?.ExpiresAt);
             Assert.False(store.Expire(created.SubscriptionId));
             Assert.Equal("active", store.Find(created.SubscriptionId)?.Status);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task StricterReuseKeepsTheEarlierDeadline()
+    {
+        var root = Temp();
+        try
+        {
+            var store = new StateStore(root);
+            var poller = new Poller(store, new FakeGitHub
+            {
+                Pull = new PrObservation("open", false, "sha", "Fan", "https://example.test", [], [], [])
+            });
+            var host = new AppHost(store, poller);
+            var created = await host.SubscribePrAsync(new PrSubscribeInput(null, "acme/widget", 9, "ses_bound", null, false, 20), CancellationToken.None);
+            var again = await host.SubscribePrAsync(new PrSubscribeInput(null, "acme/widget", 9, "ses_bound", 60, false, 20), CancellationToken.None);
+            var longer = await host.SubscribePrAsync(new PrSubscribeInput(null, "acme/widget", 9, "ses_bound", 3600, false, 20), CancellationToken.None);
+            var stored = store.Find(created.SubscriptionId);
+
+            Assert.Null(created.ExpiresAt);
+            Assert.False(again.Created);
+            Assert.Equal(created.SubscriptionId, again.SubscriptionId);
+            Assert.NotNull(again.ExpiresAt);
+            Assert.True(again.ExpiresAt <= DateTimeOffset.UtcNow.AddSeconds(60));
+            Assert.True(again.ExpiresAt > DateTimeOffset.UtcNow.AddSeconds(30));
+            Assert.Equal(again.ExpiresAt, stored?.ExpiresAt);
+            Assert.Equal(again.ExpiresAt, longer.ExpiresAt);
+            store.ConfirmSession(created.SessionId);
+            Assert.Equal(again.ExpiresAt, store.Find(created.SubscriptionId)?.ExpiresAt);
         }
         finally
         {

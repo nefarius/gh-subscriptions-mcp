@@ -161,7 +161,8 @@ public sealed record SubscribeResponse(
     bool Created,
     string Baseline,
     string WatchCommand,
-    string? Warning);
+    string? Warning,
+    DateTimeOffset? ExpiresAt = null);
 
 public sealed record UnsubscribeResponse(bool Removed);
 

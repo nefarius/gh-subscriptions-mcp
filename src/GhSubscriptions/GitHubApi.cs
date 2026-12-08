@@ -245,7 +245,8 @@ public sealed class GitHubApi : IGitHubApi
         var status = sha.Length == 0
             ? new ConditionalBody(false, """{"statuses":[]}""")
             : await _get.GetAsync($"{root}/commits/{Uri.EscapeDataString(sha)}/status", cancellationToken);
-        var checkRuns = Require(checks.Body, AppJsonContext.Default.GhCheckRuns).CheckRuns ?? [];
+        var parsedChecks = Require(checks.Body, AppJsonContext.Default.GhCheckRuns);
+        var checkRuns = parsedChecks.CheckRuns ?? [];
         var parsedStatus = Require(status.Body, AppJsonContext.Default.GhCommitStatus);
         var statuses = parsedStatus.Statuses ?? [];
         var combined = new List<CiCheck>(checkRuns.Count + statuses.Count + 1);
@@ -262,6 +263,11 @@ public sealed class GitHubApi : IGitHubApi
         }
 
         ApplyStatusAggregate(combined, parsedStatus);
+        if (CheckRunsAreTruncated(checks.NextUrl, parsedChecks.TotalCount, checkRuns.Count)
+            && !combined.Any(check => check.Failed))
+        {
+            combined.Add(new CiCheck("check-runs", false, false, null));
+        }
 
         var changed = !repoBody.NotModified || !branchBody.NotModified || !checks.NotModified || !status.NotModified;
         return new CiFetch(
@@ -394,6 +400,9 @@ public sealed class GitHubApi : IGitHubApi
 
         return url[..(query + 1)] + string.Join('&', parts);
     }
+
+    private static bool CheckRunsAreTruncated(string? nextUrl, int? totalCount, int returned) =>
+        !string.IsNullOrEmpty(nextUrl) || (totalCount is int total && total > returned);
 
     private static void ApplyStatusAggregate(List<CiCheck> combined, GhCommitStatus status)
     {

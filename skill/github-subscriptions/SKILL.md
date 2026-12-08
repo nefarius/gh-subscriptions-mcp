@@ -20,7 +20,7 @@ Call `subscribe_github_pr` or `subscribe_github_ci`.
 - CI: pass `repo` and `branch`. For a pull request, use the head branch, not the default branch.
 - Pass a stable `sessionId` when this chat already has one. Otherwise omit it and keep the returned value. A subscription created without `sessionId` or `expiresInSeconds` expires after 30 minutes unless its watcher starts.
 
-Read `subscriptionId`, `sessionId`, and `watchCommand` from the result. `baseline` is `captured` after the first poll. Existing comments are not delivered.
+Read `subscriptionId`, `sessionId`, and `watchCommand` from the result. `expiresAt`, when present, is the deadline that will be enforced. Repeating a subscription keeps the earlier deadline. `baseline` is `captured` after the first poll. Existing comments are not delivered.
 
 ## Arm one watcher
 

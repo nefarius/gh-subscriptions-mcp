@@ -58,6 +58,26 @@ public sealed class StateStore
         });
     }
 
+    public bool TightenExpiry(string id, DateTimeOffset requested)
+    {
+        return Update(id, item =>
+        {
+            if (item.Status != "active")
+            {
+                return false;
+            }
+
+            if (item.ExpiresAt is { } current && current <= requested)
+            {
+                return false;
+            }
+
+            item.ExpiresAt = requested;
+            item.PendingConfirmation = false;
+            return true;
+        });
+    }
+
     public StoredSubscription? Find(string id)
     {
         return WithLock(() =>

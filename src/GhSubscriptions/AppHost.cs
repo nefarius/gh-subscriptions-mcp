@@ -68,7 +68,7 @@ public sealed class AppHost : IMcpHost
                 && Rules.SameSession(item.SessionId, sessionId)
                 && item.PullNumber == number
                 && string.Equals(item.Repo, repo, StringComparison.OrdinalIgnoreCase));
-        return await FinishAsync(stored, stored.Id == subscription.Id, cancellationToken);
+        return await FinishAsync(ApplyReuseExpiry(stored, subscription), stored.Id == subscription.Id, cancellationToken);
     }
 
     public async Task<SubscribeResponse> SubscribeCiAsync(CiSubscribeInput input, CancellationToken cancellationToken)
@@ -99,7 +99,7 @@ public sealed class AppHost : IMcpHost
                 && Rules.SameSession(item.SessionId, sessionId)
                 && string.Equals(item.Repo, input.Repo, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(item.Branch, input.Branch, StringComparison.Ordinal));
-        return await FinishAsync(stored, stored.Id == subscription.Id, cancellationToken);
+        return await FinishAsync(ApplyReuseExpiry(stored, subscription), stored.Id == subscription.Id, cancellationToken);
     }
 
     public ListResponse List(string? sessionId)
@@ -172,7 +172,18 @@ public sealed class AppHost : IMcpHost
             created,
             current.BaselineCaptured ? "captured" : "pending",
             WatchCommand.Format(current.SessionId, _store.Root),
-            warning);
+            warning,
+            current.ExpiresAt);
+    }
+
+    private StoredSubscription ApplyReuseExpiry(StoredSubscription stored, StoredSubscription requested)
+    {
+        if (stored.Id != requested.Id && requested.ExpiresAt is { } deadline)
+        {
+            _store.TightenExpiry(stored.Id, deadline);
+        }
+
+        return stored;
     }
 
     private static string RequireSession(string? sessionId)
