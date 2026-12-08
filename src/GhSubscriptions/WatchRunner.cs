@@ -43,6 +43,14 @@ public static class WatchRunner
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                // Contention means the lock file exists and another process holds it. Anything else, such as a
+                // full disk or a denied path, means no watcher owns the session.
+                if (ex is not IOException || !File.Exists(store.LockPath(sessionId)))
+                {
+                    stderr.WriteLine("cannot take the watcher lock: " + ex.Message);
+                    return 1;
+                }
+
                 if (File.Exists(store.RetiringPath(sessionId)))
                 {
                     stderr.WriteLine("watcher is exiting; start it again");

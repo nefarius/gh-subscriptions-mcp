@@ -44,6 +44,8 @@ Other architectures are not published or tested. The published `linux-x64` binar
 
 ## Install
 
+An agent can set this up from [AGENTS.md](AGENTS.md). After publishing the binary, `ghsub setup` registers it in `~/.cursor/mcp.json` and installs the skill, so the manual steps below are only needed for another host. Use `--dry-run` to preview, and `--mcp-config` or `--skill-dir` for other paths.
+
 Publish the binary, then point Cursor at it.
 
 Linux:
@@ -115,6 +117,7 @@ ghsub mcp
 ghsub watch --session <id> [--state <dir>]
 ghsub status
 ghsub doctor
+ghsub setup [--mcp-config <file>] [--skill-dir <dir>] [--dry-run]
 ```
 
 `subscribe` returns `watchCommand` for the host shell: bash on Linux, PowerShell on Windows. Command Prompt does not parse the Windows command. `ghsub mcp` speaks newline-delimited JSON-RPC and Content-Length framing. Logs go to stderr. `ghsub watch` prints:

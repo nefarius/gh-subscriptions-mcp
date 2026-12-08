@@ -31,6 +31,7 @@ public static class Program
             "watch" => await RunWatchAsync(args),
             "status" => args.Length == 1 ? Status() : Usage(error: true),
             "doctor" => args.Length == 1 ? Doctor() : Usage(error: true),
+            "setup" => SetupCommand.Run(args, Console.Out, Console.Error),
             _ => Usage(error: true)
         };
     }
@@ -180,6 +181,7 @@ public static class Program
         writer.WriteLine("ghsub watch --session <id> [--state <dir>]");
         writer.WriteLine("ghsub status");
         writer.WriteLine("ghsub doctor");
+        writer.WriteLine("ghsub setup [--mcp-config <file>] [--skill-dir <dir>] [--dry-run]");
         return error ? 64 : 0;
     }
 
