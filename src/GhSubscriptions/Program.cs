@@ -92,6 +92,7 @@ public static class Program
     private static async Task<int> RunWatchAsync(string[] args)
     {
         string? sessionId = null;
+        string? stateRoot = null;
         for (var i = 1; i < args.Length; i++)
         {
             if (args[i] is "-h" or "--help")
@@ -111,6 +112,18 @@ public static class Program
                 continue;
             }
 
+            if (args[i] == "--state" && i + 1 < args.Length)
+            {
+                stateRoot = args[++i];
+                continue;
+            }
+
+            if (args[i].StartsWith("--state=", StringComparison.Ordinal))
+            {
+                stateRoot = args[i]["--state=".Length..];
+                continue;
+            }
+
             return Usage(error: true);
         }
 
@@ -126,7 +139,7 @@ public static class Program
             cancellation.Cancel();
         };
         return await WatchRunner.RunAsync(
-            StatePaths.Resolve(),
+            string.IsNullOrWhiteSpace(stateRoot) ? StatePaths.Resolve() : Path.GetFullPath(stateRoot),
             sessionId,
             Console.Out,
             Console.Error,
@@ -164,7 +177,7 @@ public static class Program
     {
         var writer = error ? Console.Error : Console.Out;
         writer.WriteLine("ghsub mcp");
-        writer.WriteLine("ghsub watch --session <id>");
+        writer.WriteLine("ghsub watch --session <id> [--state <dir>]");
         writer.WriteLine("ghsub status");
         writer.WriteLine("ghsub doctor");
         return error ? 64 : 0;

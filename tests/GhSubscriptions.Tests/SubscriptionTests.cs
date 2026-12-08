@@ -385,6 +385,7 @@ public sealed class PollerTests
             Assert.True(created.Created);
             Assert.Equal("captured", created.Baseline);
             Assert.Contains("watch --session ses_test", created.WatchCommand, StringComparison.Ordinal);
+            Assert.Contains(store.Root, created.WatchCommand, StringComparison.Ordinal);
             Assert.False(again.Created);
             Assert.Equal(created.SubscriptionId, again.SubscriptionId);
             Assert.Empty(store.ReadEvents("ses_test", acknowledge: false, 10));
@@ -468,8 +469,7 @@ public sealed class PollerTests
         try
         {
             var store = new StateStore(root);
-            File.Delete(Path.Combine(root, "subscriptions.json"));
-            Directory.CreateDirectory(Path.Combine(root, "subscriptions.json"));
+            File.WriteAllText(Path.Combine(root, "subscriptions.json"), "{");
             var poller = new Poller(store, new FakeGitHub());
             using var cancellation = new CancellationTokenSource();
             var loop = poller.LoopAsync(cancellation.Token);
@@ -504,6 +504,87 @@ public sealed class PollerTests
             var confirmed = store.Find(created.SubscriptionId);
             Assert.False(confirmed?.PendingConfirmation);
             Assert.Null(confirmed?.ExpiresAt);
+            Assert.False(store.Expire(created.SubscriptionId));
+            Assert.Equal("active", store.Find(created.SubscriptionId)?.Status);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ConfirmSessionLeavesAnExpiredDeadlineForThePoller()
+    {
+        var root = Temp();
+        try
+        {
+            var store = new StateStore(root);
+            store.AddOrGet(new StoredSubscription
+            {
+                Id = "sub_due",
+                SessionId = "ses_due",
+                Kind = "ci",
+                Repo = "acme/widget",
+                Branch = "main",
+                Status = "active",
+                PendingConfirmation = true,
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+                CreatedAt = DateTimeOffset.UtcNow,
+                PollIntervalSeconds = 20
+            }, _ => false);
+
+            store.ConfirmSession("ses_due");
+            var stored = store.Find("sub_due");
+
+            Assert.True(stored?.PendingConfirmation);
+            Assert.NotNull(stored?.ExpiresAt);
+            Assert.True(store.Expire("sub_due"));
+            Assert.Equal("expired", store.Find("sub_due")?.CloseReason);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SessionIdentityIgnoresCase()
+    {
+        var root = Temp();
+        try
+        {
+            var store = new StateStore(root);
+            store.AddOrGet(new StoredSubscription
+            {
+                Id = "sub_case",
+                SessionId = "Ses_Case",
+                Kind = "pr",
+                Repo = "acme/widget",
+                PullNumber = 3,
+                Status = "active",
+                CreatedAt = DateTimeOffset.UtcNow,
+                PollIntervalSeconds = 20
+            }, _ => false);
+            store.ApplyPull(
+                "sub_case",
+                null,
+                new PrStep(new PrCursor(true, false, "open", false, "sha", [1], [], []), [], false, null),
+                DateTimeOffset.UtcNow,
+                [new StoredEvent
+                {
+                    Id = "evt_case",
+                    SessionId = "Ses_Case",
+                    SubscriptionId = "sub_case",
+                    Kind = "pr_comment",
+                    Summary = "case",
+                    PayloadJson = "{}",
+                    CreatedAt = DateTimeOffset.UtcNow
+                }]);
+
+            Assert.Equal(store.EventsPath("Ses_Case"), store.EventsPath("ses_case"));
+            Assert.True(store.HasActive("ses_case", DateTimeOffset.UtcNow));
+            Assert.Equal("evt_case", Assert.Single(store.ReadEvents("ses_case", false, 10)).Id);
         }
         finally
         {

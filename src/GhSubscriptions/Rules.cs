@@ -67,6 +67,11 @@ public static class Rules
         return true;
     }
 
+    public static string CanonicalSession(string id) => id.ToLowerInvariant();
+
+    public static bool SameSession(string left, string right) =>
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
     public static bool TryParsePullUrl(string url, out string repo, out int number)
     {
         repo = "";

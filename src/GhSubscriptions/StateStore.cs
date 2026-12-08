@@ -23,15 +23,18 @@ public sealed class StateStore
 
     public string Root => _root;
 
-    public string EventsPath(string sessionId) => Path.Combine(_sessionDir, sessionId + ".jsonl");
+    public string EventsPath(string sessionId) => SessionFile(sessionId, ".jsonl");
 
-    public string OffsetPath(string sessionId) => Path.Combine(_sessionDir, sessionId + ".offset");
+    public string OffsetPath(string sessionId) => SessionFile(sessionId, ".offset");
 
-    public string LockPath(string sessionId) => Path.Combine(_sessionDir, sessionId + ".watch.lock");
+    public string LockPath(string sessionId) => SessionFile(sessionId, ".watch.lock");
 
-    public string RetiringPath(string sessionId) => Path.Combine(_sessionDir, sessionId + ".watch.retiring");
+    public string RetiringPath(string sessionId) => SessionFile(sessionId, ".watch.retiring");
 
-    private string AckPath(string sessionId) => Path.Combine(_sessionDir, sessionId + ".ack.json");
+    private string AckPath(string sessionId) => SessionFile(sessionId, ".ack.json");
+
+    private string SessionFile(string sessionId, string suffix) =>
+        Path.Combine(_sessionDir, Rules.CanonicalSession(sessionId) + suffix);
 
     public StoredSubscription AddOrGet(StoredSubscription incoming, Func<StoredSubscription, bool> same)
     {
@@ -66,7 +69,7 @@ public sealed class StateStore
     public IReadOnlyList<StoredSubscription> List(string? sessionId = null)
     {
         return WithLock(() => Load().Subscriptions
-            .Where(item => sessionId is null || item.SessionId == sessionId)
+            .Where(item => sessionId is null || Rules.SameSession(item.SessionId, sessionId))
             .Select(Clone)
             .ToArray());
     }
@@ -83,9 +86,25 @@ public sealed class StateStore
     public bool HasActive(string sessionId, DateTimeOffset now)
     {
         return WithLock(() => Load().Subscriptions.Any(item =>
-            item.SessionId == sessionId
+            Rules.SameSession(item.SessionId, sessionId)
             && item.Status == "active"
             && (item.ExpiresAt is null || item.ExpiresAt > now)));
+    }
+
+    public bool Expire(string id)
+    {
+        return Update(id, item =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (item.Status != "active" || item.ExpiresAt is not { } expires || expires > now)
+            {
+                return false;
+            }
+
+            item.Status = "closed";
+            item.CloseReason = "expired";
+            return true;
+        });
     }
 
     public bool Close(string id, string reason)
@@ -181,10 +200,16 @@ public sealed class StateStore
         WithLock(() =>
         {
             var state = Load();
+            var now = DateTimeOffset.UtcNow;
             var changed = false;
             foreach (var item in state.Subscriptions)
             {
-                if (item.SessionId != sessionId || !item.PendingConfirmation || item.Status != "active")
+                if (!Rules.SameSession(item.SessionId, sessionId) || !item.PendingConfirmation || item.Status != "active")
+                {
+                    continue;
+                }
+
+                if (item.ExpiresAt is { } expires && expires <= now)
                 {
                     continue;
                 }

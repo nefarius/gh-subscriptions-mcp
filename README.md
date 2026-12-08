@@ -88,7 +88,7 @@ Check the token without printing it:
 ./artifacts/linux-x64/ghsub status
 ```
 
-State is stored in `%LOCALAPPDATA%\ghsub` on Windows and in `$XDG_STATE_HOME/ghsub` or `~/.local/state/ghsub` on Linux. `GHSUB_STATE_DIR` overrides that directory. `GHSUB_POLL_SECONDS` sets the default interval from 5 to 3600. The default is 20.
+State is stored in `%LOCALAPPDATA%\ghsub` on Windows and in `$XDG_STATE_HOME/ghsub` or `~/.local/state/ghsub` on Linux. `GHSUB_STATE_DIR` overrides that directory. The watch command returned by a subscription includes the directory that server is using. `GHSUB_POLL_SECONDS` sets the default interval from 5 to 3600. The default is 20.
 
 ## Build
 
@@ -105,7 +105,7 @@ CI runs the same test command on `ubuntu-latest` and `windows-latest`, and publi
 
 ```text
 ghsub mcp
-ghsub watch --session <id>
+ghsub watch --session <id> [--state <dir>]
 ghsub status
 ghsub doctor
 ```

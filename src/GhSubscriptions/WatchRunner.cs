@@ -22,6 +22,8 @@ public static class WatchRunner
             return 2;
         }
 
+        sessionId = Rules.CanonicalSession(sessionId);
+
         var store = new StateStore(stateRoot);
         lock (HeldSessions)
         {

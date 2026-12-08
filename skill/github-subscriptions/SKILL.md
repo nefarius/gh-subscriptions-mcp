@@ -46,6 +46,6 @@ Then end the turn. State the pull request or branch you are waiting on.
 ## Limits
 
 - Polling is about 20 seconds unless `pollIntervalSeconds` was set.
-- A chat restart kills the watcher. Start `watchCommand` again. Events you have not passed in `acknowledgeIds` remain available from `read_events` and can repeat after a crash. Events you already acknowledged are not returned again.
+- A chat restart kills the watcher. Follow the On wake steps to read events you have not acknowledged, then start `watchCommand` again before waiting. Events you have not passed in `acknowledgeIds` remain available from `read_events` and can repeat after a crash. Events you already acknowledged are not returned again.
 - A non-default branch does not report repeated green CI. It does report failures and a green result that follows a failure.
 - The default branch closes after one terminal CI result.

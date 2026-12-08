@@ -69,17 +69,15 @@ public sealed class Poller
 
     private async Task<string?> PollCoreAsync(string id, CancellationToken cancellationToken)
     {
+        if (_store.Expire(id))
+        {
+            return "Subscription expired.";
+        }
+
         var snapshot = _store.Find(id);
         if (snapshot is null || snapshot.Status != "active")
         {
             return null;
-        }
-
-        var now = DateTimeOffset.UtcNow;
-        if (snapshot.ExpiresAt is { } expires && expires <= now)
-        {
-            _store.Close(id, "expired");
-            return "Subscription expired.";
         }
 
         try

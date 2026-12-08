@@ -65,7 +65,7 @@ public sealed class AppHost : IMcpHost
         var stored = _store.AddOrGet(
             subscription,
             item => item.Kind == "pr"
-                && item.SessionId == sessionId
+                && Rules.SameSession(item.SessionId, sessionId)
                 && item.PullNumber == number
                 && string.Equals(item.Repo, repo, StringComparison.OrdinalIgnoreCase));
         return await FinishAsync(stored, stored.Id == subscription.Id, cancellationToken);
@@ -96,7 +96,7 @@ public sealed class AppHost : IMcpHost
         var stored = _store.AddOrGet(
             subscription,
             item => item.Kind == "ci"
-                && item.SessionId == sessionId
+                && Rules.SameSession(item.SessionId, sessionId)
                 && string.Equals(item.Repo, input.Repo, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(item.Branch, input.Branch, StringComparison.Ordinal));
         return await FinishAsync(stored, stored.Id == subscription.Id, cancellationToken);
@@ -171,7 +171,7 @@ public sealed class AppHost : IMcpHost
             current.SessionId,
             created,
             current.BaselineCaptured ? "captured" : "pending",
-            WatchCommand.Format(current.SessionId),
+            WatchCommand.Format(current.SessionId, _store.Root),
             warning);
     }
 
@@ -183,7 +183,7 @@ public sealed class AppHost : IMcpHost
             throw new ArgumentException("sessionId must be 3-64 letters, digits, '_' or '-'.");
         }
 
-        return session;
+        return Rules.CanonicalSession(session);
     }
 
     private static (DateTimeOffset? ExpiresAt, bool PendingConfirmation) Lifetime(string? sessionId, int? expiresInSeconds)
