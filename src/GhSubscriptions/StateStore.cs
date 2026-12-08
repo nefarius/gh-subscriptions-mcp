@@ -710,7 +710,7 @@ public sealed class StateStore
         {
             if (rule.AccessControlType == System.Security.AccessControl.AccessControlType.Allow
                 && rule.IdentityReference is System.Security.Principal.SecurityIdentifier sid
-                && !sid.Equals(user)
+                && !(user is not null && sid.Equals(user))
                 && !permitted.Any(kind => sid.IsWellKnown(kind)))
             {
                 throw new InvalidOperationException("State directory is not private: " + path);
