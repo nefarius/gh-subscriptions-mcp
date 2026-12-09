@@ -30,7 +30,14 @@ jobs:
       - name: Check the tag is a valid SemVer version
         shell: bash
         run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          if [[ "$GITHUB_REF_NAME" != v* ]]; then
+            echo "Tag $GITHUB_REF_NAME must start with 'v'" >&2
+            exit 1
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          pre='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          semver="^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-${pre}(\.${pre})*)?$"
+          if [[ ! "$version" =~ $semver ]]; then
             echo "Tag $GITHUB_REF_NAME is not a valid SemVer tag (expected vX.Y.Z)" >&2
             exit 1
           fi
@@ -39,6 +46,15 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
       - run: dotnet test GhSubscriptions.slnx -c Release --nologo
       - run: dotnet publish src/GhSubscriptions/GhSubscriptions.csproj -c Release -r ${{ matrix.rid }} --self-contained true -o publish/${{ matrix.rid }}
+      - name: Verify computed version matches the release tag
+        shell: bash
+        run: |
+          expected="${GITHUB_REF_NAME#v}"
+          actual="$(dotnet msbuild src/GhSubscriptions/GhSubscriptions.csproj -t:MinVer -getProperty:MinVerVersion -p:Configuration=Release | tr -d '\r\n')"
+          if [ "$actual" != "$expected" ]; then
+            echo "MinVer computed version $actual does not match release tag $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
