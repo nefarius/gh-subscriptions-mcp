@@ -352,7 +352,7 @@ public sealed class WatchTests
     }
 
     [Fact]
-    public void StateDirectoryFromAnEarlierBuildIsTightenedNotRejected()
+    public void ReadOnlyForOthersStateDirectoryFromAnEarlierBuildIsTightened()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -363,13 +363,39 @@ public sealed class WatchTests
         try
         {
             Directory.CreateDirectory(Path.Combine(root, "sessions"));
-            File.SetUnixFileMode(root, (UnixFileMode)Convert.ToInt32("775", 8));
-            File.SetUnixFileMode(Path.Combine(root, "sessions"), (UnixFileMode)Convert.ToInt32("775", 8));
+            File.SetUnixFileMode(root, (UnixFileMode)Convert.ToInt32("755", 8));
+            File.SetUnixFileMode(Path.Combine(root, "sessions"), (UnixFileMode)Convert.ToInt32("755", 8));
 
             _ = new StateStore(root);
 
             Assert.Equal((UnixFileMode)Convert.ToInt32("700", 8), File.GetUnixFileMode(root));
             Assert.Equal((UnixFileMode)Convert.ToInt32("700", 8), File.GetUnixFileMode(Path.Combine(root, "sessions")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void StateDirectoryOthersCouldWriteIsRefusedAndLeftUnchanged()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var root = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(root);
+            var groupWritable = (UnixFileMode)Convert.ToInt32("775", 8);
+            File.SetUnixFileMode(root, groupWritable);
+
+            var error = Assert.Throws<InvalidOperationException>(() => new StateStore(root));
+
+            Assert.Contains("chmod 700", error.Message, StringComparison.Ordinal);
+            Assert.Equal(groupWritable, File.GetUnixFileMode(root));
         }
         finally
         {

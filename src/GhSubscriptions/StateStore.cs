@@ -766,8 +766,16 @@ public sealed class StateStore
             return;
         }
 
-        // Earlier builds created this directory with the default umask. Its owner can tighten it, and chmod
-        // fails for anyone else, so a directory owned by another user is still rejected.
+        // Earlier builds created this directory with the default umask. Without group or other write access nobody
+        // else could have planted state in it, so its owner may tighten it. A directory others could write to may
+        // hold state of unknown origin, so the owner must inspect it and run chmod 700 (or delete it) first.
+        if ((mode & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
+        {
+            throw new InvalidOperationException(
+                "State directory is not private and others can write to it: " + path
+                + ". Check its contents, then run: chmod 700 '" + path + "' (or delete it to start fresh).");
+        }
+
         try
         {
             File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
