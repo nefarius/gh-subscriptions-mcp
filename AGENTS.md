@@ -18,7 +18,7 @@
 4. Check it: run the same binary with `doctor`. It reports the token source without printing the token.
 5. Tell the user to reload MCP servers, or restart the app, so `gh-subscriptions` appears. Do not edit `~/.cursor/mcp.json` by hand and do not print it, because it can hold credentials for other servers.
 
-To upgrade, publish again, run `ghsub setup` from the new binary so the skill matches it, and reload MCP servers. Do the same when rolling back.
+To upgrade, first stop any running `ghsub mcp` server and `ghsub watch` process (reload or disable the MCP server, and end the watcher shells), then publish again, run `ghsub setup` from the new binary so the skill matches it, and reload MCP servers. Restart the watchers you still need afterward, and read and acknowledge unread events for each session. Do the same when rolling back.
 
 Use `--mcp-config <file>` and `--skill-dir <dir>` with `setup` if the host keeps its configuration somewhere else.
 

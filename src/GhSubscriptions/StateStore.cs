@@ -773,7 +773,7 @@ public sealed class StateStore
         {
             throw new InvalidOperationException(
                 "State directory is not private and others can write to it: " + path
-                + ". Check its contents, then run: chmod 700 '" + path + "' (or delete it to start fresh).");
+                + ". Check its contents, then run: chmod 700 " + Rules.ShellQuote(path) + " (or delete it to start fresh).");
         }
 
         try
