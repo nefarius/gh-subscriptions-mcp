@@ -301,8 +301,101 @@ public sealed class WatchTests
 
             cancellation.Cancel();
             await first;
-            Assert.Equal(0, code);
+            Assert.Equal(3, code);
             Assert.Contains("already running", stderr.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task StaleLockFileDoesNotBlockANewWatcher()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new StateStore(root);
+            store.AddOrGet(new StoredSubscription
+            {
+                Id = "sub_stale",
+                SessionId = "ses_stale",
+                Kind = "ci",
+                Repo = "acme/widget",
+                Branch = "feature",
+                Status = "active",
+                CreatedAt = DateTimeOffset.UtcNow,
+                PollIntervalSeconds = 20
+            }, _ => false);
+            // A dead process leaves its lock file and retiring marker behind, but nobody holds the lock.
+            File.WriteAllText(store.LockPath("ses_stale"), "12345");
+            File.WriteAllText(store.RetiringPath("ses_stale"), "");
+            var stderr = new StringWriter();
+            using var cancellation = new CancellationTokenSource();
+            var watch = WatchRunner.RunAsync(root, "ses_stale", new StringWriter(), stderr, TimeSpan.FromMilliseconds(20), cancellation.Token);
+            var ready = DateTimeOffset.UtcNow.AddSeconds(2);
+            while (!File.Exists(store.OffsetPath("ses_stale")) && DateTimeOffset.UtcNow < ready)
+            {
+                await Task.Delay(10);
+            }
+
+            Assert.False(watch.IsCompleted);
+            cancellation.Cancel();
+            Assert.Equal(0, await watch);
+            Assert.DoesNotContain("already running", stderr.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ReadOnlyForOthersStateDirectoryFromAnEarlierBuildIsTightened()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var root = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "sessions"));
+            File.SetUnixFileMode(root, (UnixFileMode)Convert.ToInt32("755", 8));
+            File.SetUnixFileMode(Path.Combine(root, "sessions"), (UnixFileMode)Convert.ToInt32("755", 8));
+
+            _ = new StateStore(root);
+
+            Assert.Equal((UnixFileMode)Convert.ToInt32("700", 8), File.GetUnixFileMode(root));
+            Assert.Equal((UnixFileMode)Convert.ToInt32("700", 8), File.GetUnixFileMode(Path.Combine(root, "sessions")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void StateDirectoryOthersCouldWriteIsRefusedAndLeftUnchanged()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var root = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(root);
+            var groupWritable = (UnixFileMode)Convert.ToInt32("775", 8);
+            File.SetUnixFileMode(root, groupWritable);
+
+            var error = Assert.Throws<InvalidOperationException>(() => new StateStore(root));
+
+            Assert.Contains("chmod 700", error.Message, StringComparison.Ordinal);
+            Assert.Equal(groupWritable, File.GetUnixFileMode(root));
         }
         finally
         {
