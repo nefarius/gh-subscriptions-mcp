@@ -9,11 +9,17 @@
     <EventSourceSupport>false</EventSourceSupport>
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <OptimizationPreference>Size</OptimizationPreference>
-    <Version>0.1.0</Version>
+    <MinVerTagPrefix>v</MinVerTagPrefix>
     <RuntimeFrameworkVersion>10.0.14</RuntimeFrameworkVersion>
     <Product>ghsub</Product>
     <Description>Local GitHub PR and CI subscriptions for Cursor and Grok Build agents.</Description>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="MinVer" Version="8.0.0">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="..\..\skill\github-subscriptions\SKILL.md" LogicalName="SKILL.md" />
   </ItemGroup>
