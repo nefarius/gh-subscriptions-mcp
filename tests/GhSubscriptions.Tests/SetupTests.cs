@@ -153,15 +153,5 @@ public sealed class SetupTests
         }
     }
 
-    private static string NewDir()
-    {
-        var path = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(path);
-        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-
-        return path;
-    }
+    private static string NewDir() => TestDirectories.CreatePrivateTempDirectory();
 }

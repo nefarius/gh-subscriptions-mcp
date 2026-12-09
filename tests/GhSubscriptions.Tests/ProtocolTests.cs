@@ -404,6 +404,39 @@ public sealed class WatchTests
     }
 
     [Fact]
+    public void WindowsStateDirectoryWithOtherAllowRuleIsRefusedUntilProtected()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var root = TestDirectories.CreatePrivateTempDirectory();
+        try
+        {
+            var info = new DirectoryInfo(root);
+            var security = info.GetAccessControl();
+            security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinUsersSid, null),
+                System.Security.AccessControl.FileSystemRights.ReadAndExecute,
+                System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+                System.Security.AccessControl.PropagationFlags.None,
+                System.Security.AccessControl.AccessControlType.Allow));
+            info.SetAccessControl(security);
+
+            var error = Assert.Throws<InvalidOperationException>(() => new StateStore(root));
+            Assert.Contains("State directory is not private", error.Message, StringComparison.Ordinal);
+
+            TestDirectories.MakePrivate(root);
+            _ = new StateStore(root);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task ExitingWatcherAsksForAnotherStart()
     {
         var root = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));

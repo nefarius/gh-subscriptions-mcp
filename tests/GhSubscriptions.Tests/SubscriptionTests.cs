@@ -1003,21 +1003,7 @@ public sealed class PollerTests
         }
     }
 
-    private static string Temp()
-    {
-        var path = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(path);
-        PrivateDirectory(path);
-        return path;
-    }
-
-    private static void PrivateDirectory(string path)
-    {
-        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-    }
+    private static string Temp() => TestDirectories.CreatePrivateTempDirectory();
 
     private sealed class FakeGitHub : IGitHubApi
     {
@@ -1095,8 +1081,7 @@ public sealed class StateStoreTests
         try
         {
             var sessions = Path.Combine(root, "sessions");
-            Directory.CreateDirectory(sessions);
-            PrivateDirectory(sessions);
+            TestDirectories.CreatePrivateDirectory(sessions);
             File.WriteAllText(
                 Path.Combine(sessions, "ses_journal.jsonl"),
                 """{"id":"evt_old","sessionId":"ses_journal","subscriptionId":"sub_journal","kind":"ci_success","summary":"done","payloadJson":"{}","createdAt":"2026-12-07T00:00:00Z"}""" + "\n");
@@ -1129,8 +1114,7 @@ public sealed class StateStoreTests
         try
         {
             var sessions = Path.Combine(root, "sessions");
-            Directory.CreateDirectory(sessions);
-            PrivateDirectory(sessions);
+            TestDirectories.CreatePrivateDirectory(sessions);
             File.WriteAllText(
                 Path.Combine(sessions, "ses_journal.jsonl"),
                 """{"id":"evt_old","sessionId":"ses_journal","subscriptionId":"sub_journal","kind":"ci_success","summary":"done","payloadJson":"{}","createdAt":"2026-12-07T00:00:00Z"}"""
@@ -1254,19 +1238,5 @@ public sealed class StateStoreTests
         CreatedAt = DateTimeOffset.UtcNow
     };
 
-    private static string Temp()
-    {
-        var path = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(path);
-        PrivateDirectory(path);
-        return path;
-    }
-
-    private static void PrivateDirectory(string path)
-    {
-        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-    }
+    private static string Temp() => TestDirectories.CreatePrivateTempDirectory();
 }
