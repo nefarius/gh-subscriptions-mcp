@@ -1269,29 +1269,4 @@ public sealed class StateStoreTests
             File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
     }
-
-    [Fact]
-    public void ExistingSharedDirectoryIsLeftUnchanged()
-    {
-        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
-        {
-            return;
-        }
-
-        var root = Path.Combine(Path.GetTempPath(), "ghsub-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(root);
-        var shared = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
-            | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
-            | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
-        File.SetUnixFileMode(root, shared);
-        try
-        {
-            Assert.Throws<InvalidOperationException>(() => new StateStore(root));
-            Assert.Equal(shared, File.GetUnixFileMode(root));
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
-    }
 }

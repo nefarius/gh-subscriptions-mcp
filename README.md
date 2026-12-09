@@ -99,7 +99,7 @@ State is stored in `%LOCALAPPDATA%\ghsub` on Windows and in `$XDG_STATE_HOME/ghs
 ## Trust model
 
 - One state root is one trust domain. Every MCP process that shares a root polls all of its subscriptions with that process's own GitHub credential. Use a separate root (`GHSUB_STATE_DIR`) for each GitHub credential or user, and never share a root between people.
-- The state root and its `sessions` directory must be private to the current user. ghsub creates them that way and refuses a pre-existing one that is open to others: group or other mode bits on Linux and macOS, and, on Windows, an allow rule for anyone except the current user, SYSTEM, and local Administrators. A directory ghsub creates on Windows is limited to the current user and SYSTEM. Deny rules are not evaluated.
+- The state root and its `sessions` directory must be private to the current user. ghsub creates them that way and refuses a pre-existing one that is open to others. On Linux and macOS a directory with group or other mode bits is tightened to owner-only when you own it (earlier builds created it with the default umask) and refused when you do not. On Windows it refuses an allow rule for anyone except the current user, SYSTEM, and local Administrators, and, on Windows, an allow rule for anyone except the current user, SYSTEM, and local Administrators. A directory ghsub creates on Windows is limited to the current user and SYSTEM. Deny rules are not evaluated.
 - Session ids are routing labels, not secrets or accounts. `list_subscriptions`, `unsubscribe`, and `read_events` all require a session id, but anyone who can call the tools on a shared root can use any session id they know.
 - A captured baseline shows that polling works. It does not show that a watcher is running. Unsubscribe a session that you cannot watch.
 
@@ -130,7 +130,7 @@ ghsub setup [--mcp-config <file>] [--skill-dir <dir>] [--dry-run]
 GHSUB_EVENT <sessionId> {"id":"...","subscriptionId":"...","kind":"...","summary":"..."}
 ```
 
-It exits 0 when that session has no active subscription, and when another watcher already owns the session.
+It exits 0 when that session has no active subscription, 2 when a previous watcher is exiting (start it again), 3 when another watcher already owns the session, and 1 when it cannot start, for example when a sandboxed shell cannot write the state directory.
 
 ## Support
 

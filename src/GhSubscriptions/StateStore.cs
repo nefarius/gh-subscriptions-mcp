@@ -761,7 +761,23 @@ public sealed class StateStore
         var mode = File.GetUnixFileMode(path);
         var shared = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
             | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
-        if ((mode & shared) != 0)
+        if ((mode & shared) == 0)
+        {
+            return;
+        }
+
+        // Earlier builds created this directory with the default umask. Its owner can tighten it, and chmod
+        // fails for anyone else, so a directory owned by another user is still rejected.
+        try
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException("State directory is not private: " + path, ex);
+        }
+
+        if ((File.GetUnixFileMode(path) & shared) != 0)
         {
             throw new InvalidOperationException("State directory is not private: " + path);
         }

@@ -29,8 +29,8 @@ public static class WatchRunner
         {
             if (!HeldSessions.Add(sessionId))
             {
-                stderr.WriteLine("watcher already running");
-                return 0;
+                stderr.WriteLine("watcher already running for this session; its output is not attached to this shell");
+                return 3;
             }
         }
 
@@ -48,6 +48,7 @@ public static class WatchRunner
                 if (!IsContention(ex))
                 {
                     stderr.WriteLine("cannot take the watcher lock: " + ex.Message);
+                    stderr.WriteLine("The watcher needs write access to " + store.Root + ". If this shell is sandboxed, run the command with access to that directory.");
                     return 1;
                 }
 
@@ -57,8 +58,8 @@ public static class WatchRunner
                     return 2;
                 }
 
-                stderr.WriteLine("watcher already running");
-                return 0;
+                stderr.WriteLine("watcher already running for this session; its output is not attached to this shell");
+                return 3;
             }
 
             if (File.Exists(store.RetiringPath(sessionId)))
