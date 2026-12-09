@@ -46,7 +46,7 @@ Other architectures are not published or tested. The published `linux-x64` binar
 
 An agent can set this up from [AGENTS.md](AGENTS.md). After publishing the binary, `ghsub setup` registers it in `~/.cursor/mcp.json` and installs the skill, so the manual steps below are only needed for another host. Use `--dry-run` to preview, and `--mcp-config` or `--skill-dir` for other paths.
 
-Prebuilt `linux-x64` and `win-x64` binaries are attached to each [release](https://github.com/nefarius/gh-subscriptions-mcp/releases), with a `SHA256SUMS` file. Unpack `ghsub` somewhere stable and run `ghsub setup`. Pushing a tag `vX.Y.Z` that matches `<Version>` in the project file builds, tests, and publishes a release.
+Prebuilt `linux-x64` and `win-x64` binaries are attached to each [release](https://github.com/nefarius/gh-subscriptions-mcp/releases), with a `SHA256SUMS` file. Unpack `ghsub` somewhere stable and run `ghsub setup`. Pushing a SemVer tag `vX.Y.Z` builds, tests, and publishes a release with that version (derived via MinVer).
 
 To build it yourself, publish the binary, then point Cursor at it.
 
