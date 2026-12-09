@@ -18,9 +18,9 @@
 4. Check it: run the same binary with `doctor`. It reports the token source without printing the token.
 5. Tell the user to reload MCP servers, or restart the app, so `gh-subscriptions` appears. Do not edit `~/.cursor/mcp.json` by hand and do not print it, because it can hold credentials for other servers.
 
-To upgrade, first stop any running `ghsub mcp` server and `ghsub watch` process (reload or disable the MCP server, and end the watcher shells). Then publish again, run `ghsub setup` from the new binary so the skill matches it, and reload MCP servers. Afterward, for each session you still need, restart its watcher and follow the skill's On wake steps: call `read_events` with `acknowledge` left false, act on the events, then call it again with `acknowledgeIds`.
+To upgrade, first stop any running `ghsub mcp` server and `ghsub watch` process (reload or disable the MCP server, and end the watcher shells). Before publishing, copy the installed folder to a backup next to it (for example `ghsub.previous`), so a known binary remains to roll back to. Then publish again, run `ghsub setup` from the new binary so the skill matches it, and reload MCP servers. Afterward, for each session you still need, restart its watcher and follow the skill's On wake steps: call `read_events` with `acknowledge` left false, act on the events, then call it again with `acknowledgeIds`.
 
-To roll back, stop the same processes, restore the previous binary to its original location (do not publish again), run `ghsub setup` using that restored binary, reload MCP servers, then restart watchers and follow the On wake steps the same way.
+To roll back, stop the same processes, restore the backed-up folder to the original location (do not publish again; if there is no backup, say so and stop), run `ghsub setup` using that restored binary, reload MCP servers, then restart watchers and follow the On wake steps the same way.
 
 Use `--mcp-config <file>` and `--skill-dir <dir>` with `setup` if the host keeps its configuration somewhere else.
 

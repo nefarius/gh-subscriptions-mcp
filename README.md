@@ -94,7 +94,7 @@ State is stored in `%LOCALAPPDATA%\ghsub` on Windows and in `$XDG_STATE_HOME/ghs
 
 ## Upgrading and rolling back
 
-The binary and the installed skill form one contract: the watcher exit codes (0 no work, 1 cannot start, 2 start again, 3 another watcher owns the session) are read by the skill. A build before exit 3 exits 0 for a duplicate, which the newer skill reads as "no active subscription". Replace the binary, then run `ghsub setup` from it so the skill is refreshed, and reload MCP servers. To roll back, restore the old binary and run its `ghsub setup` for the same reason. Mixing a new binary with an old skill, or the reverse, can leave a subscription without a wake-up.
+The binary and the installed skill form one contract: the watcher exit codes (0 no work, 1 cannot start, 2 start again, 3 another watcher owns the session) are read by the skill. A build before exit 3 exits 0 for a duplicate, which the newer skill reads as "no active subscription". Stop the MCP server and watchers, copy the installed folder to a backup next to it (for example `ghsub.previous`), replace the binary, then run `ghsub setup` from it so the skill is refreshed, and reload MCP servers. To roll back, stop the same processes, restore the backed-up folder to the original location, and run its `ghsub setup` for the same reason. Without a backup there is no known binary to restore, so a build from an earlier tag or release is needed. Mixing a new binary with an old skill, or the reverse, can leave a subscription without a wake-up.
 
 ## Setup limits
 
