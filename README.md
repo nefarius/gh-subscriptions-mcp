@@ -4,9 +4,9 @@ Local GitHub pull request and CI subscriptions for Cursor and Grok Build agents 
 
 ## About
 
-`cursor-subscriptions` is missing from local agents in the current Grok Build Agents window. `ghsub` is a single-file NativeAOT tool that polls GitHub for one session and wakes that chat through a monitored shell.
+Local agents lost the built-in `cursor-subscriptions` MCP namespace when accounts moved into the rewritten Grok Build Agents Window (Molten, rolled out via the `molten_agents_window` flag starting in late November / early December 2026). It worked in the previous default Agents Window up through `3.32.25`, broke immediately upon switching to the new Agents Window (confirmed on `3.32.25`, `3.33.7`, `3.33.24`, and `3.33.38`), and remains missing as of `3.33.38` (2026-12-09). Cloud Agents were not affected. According to [forum thread #179857](https://forum.cursor.com/t/beta-agents-window-grok-build-regression-local-agents-lost-subscriptions-cursor-subscriptions-that-worked-in-the-default-window/179857), an internal fix has landed and is expected in `3.34` or `3.35`, neither of which has shipped yet.
 
-The MCP server stores subscriptions and appends events. `ghsub watch` prints one line per event. The agent host turns that line into a new turn.
+`ghsub` is a single-file NativeAOT tool that polls GitHub for one session and wakes that chat through a monitored shell. The MCP server stores subscriptions and appends events. `ghsub watch` prints one line per event. The agent host turns that line into a new turn.
 
 ## Features
 
