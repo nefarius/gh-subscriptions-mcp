@@ -134,10 +134,31 @@ public static class WatchRunner
                     if (active || emitted || undelivered)
                     {
                         File.Delete(retiring);
+                        if (!active && !emitted)
+                        {
+                            // Only a failed wake-up keeps us here: wait for the retry deadline instead of spinning.
+                            var wait = delivery.RetryAt - DateTimeOffset.UtcNow;
+                            try
+                            {
+                                await signal.WaitAsync(wait > pollInterval ? wait : pollInterval, cancellationToken);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                break;
+                            }
+                        }
+
                         continue;
                     }
 
                     Retire(ref lockStream, sessionId, retiring);
+                    if (delivery.Pending)
+                    {
+                        // Distinct from a clean exit 0, so a caller that sees the exit knows events are unread.
+                        stderr.WriteLine("ghsub: could not deliver the wake-up for session " + sessionId + "; events are unread, call read_events.");
+                        return 4;
+                    }
+
                     return 0;
                 }
 

@@ -17,6 +17,8 @@ public sealed class CodexWakeup : IWakeupSink
     public const string ThreadEnvironmentVariable = "CODEX_THREAD_ID";
     public const string BinaryEnvironmentVariable = "GHSUB_CODEX_BIN";
 
+    private const int MaxListedIds = 20;
+
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
 
     private readonly string _threadId;
@@ -51,7 +53,7 @@ public sealed class CodexWakeup : IWakeupSink
     }
 
     // Order: explicit path, GHSUB_CODEX_BIN, the Codex process that launched this shell, PATH, known installs.
-    public static string? ResolveBinary(string? explicitPath, string? environmentPath, string? pathVariable)
+    public static string? ResolveBinary(string? explicitPath, string? environmentPath, string? pathVariable, Func<string?>? ancestorLookup = null)
     {
         foreach (var candidate in new[] { explicitPath, environmentPath })
         {
@@ -61,7 +63,7 @@ public sealed class CodexWakeup : IWakeupSink
             }
         }
 
-        var ancestor = FindAncestorBinary();
+        var ancestor = (ancestorLookup ?? FindAncestorBinary)();
         if (ancestor is not null)
         {
             return ancestor;
@@ -92,7 +94,12 @@ public sealed class CodexWakeup : IWakeupSink
     {
         // Only ghsub-owned fields go in here. GitHub text stays behind read_events, where it is marked as data.
         var kinds = string.Join(", ", events.Select(item => item.Kind).Distinct(StringComparer.Ordinal));
-        var ids = string.Join(", ", events.Select(item => item.Id));
+        var ids = string.Join(", ", events.Take(MaxListedIds).Select(item => item.Id));
+        if (events.Count > MaxListedIds)
+        {
+            ids += " and " + (events.Count - MaxListedIds).ToString(CultureInfo.InvariantCulture) + " more";
+        }
+
         var builder = new StringBuilder();
         builder.Append("[ghsub] ")
             .Append(events.Count.ToString(CultureInfo.InvariantCulture))

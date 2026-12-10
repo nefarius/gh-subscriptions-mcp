@@ -120,6 +120,17 @@ public sealed class CodexWakeupTests
         }
     }
 
+    [Fact]
+    public void MessageListsAtMostTwentyIds()
+    {
+        var events = Enumerable.Range(1, 25).Select(n => new StoredEvent { Id = "evt_" + n, Kind = "pr_review" }).ToArray();
+        var message = CodexWakeup.BuildMessage("ses_x", events);
+        Assert.Contains("25 new", message, StringComparison.Ordinal);
+        Assert.Contains("evt_20", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("evt_21", message, StringComparison.Ordinal);
+        Assert.Contains("and 5 more", message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("019e-abc", true)]
     [InlineData("", false)]
@@ -143,7 +154,7 @@ public sealed class CodexWakeupTests
             Assert.Equal(bin, CodexWakeup.ResolveBinary(bin, null, null));
             Assert.Null(CodexWakeup.ResolveBinary(Path.Combine(dir, "missing"), null, null));
             Assert.Equal(bin, CodexWakeup.ResolveBinary(null, bin, null));
-            Assert.Equal(bin, CodexWakeup.ResolveBinary(null, null, dir));
+            Assert.Equal(bin, CodexWakeup.ResolveBinary(null, null, dir, () => null));
         }
         finally
         {
