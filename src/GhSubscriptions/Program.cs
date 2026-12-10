@@ -40,6 +40,35 @@ public static class Program
     {
         var store = new StateStore(StatePaths.Resolve());
         var poller = new Poller(store, new GitHubApi(new HttpClient(), new TokenProvider()));
+        IWakeupSink? wakeup = null;
+        if (!noCodexWake)
+        {
+            var thread = string.IsNullOrWhiteSpace(codexThread)
+                ? Environment.GetEnvironmentVariable(CodexWakeup.ThreadEnvironmentVariable)
+                : codexThread;
+            if (!string.IsNullOrWhiteSpace(thread) || !string.IsNullOrWhiteSpace(codexBin))
+            {
+                if (!CodexWakeup.IsValidThreadId(thread))
+                {
+                    Console.Error.WriteLine("ghsub: codex wake needs a valid thread id (--codex-thread or CODEX_THREAD_ID).");
+                    return 1;
+                }
+
+                var binary = CodexWakeup.ResolveBinary(
+                    codexBin,
+                    Environment.GetEnvironmentVariable(CodexWakeup.BinaryEnvironmentVariable),
+                    Environment.GetEnvironmentVariable("PATH"));
+                if (binary is null)
+                {
+                    Console.Error.WriteLine("ghsub: cannot find the codex binary; pass --codex-bin, set GHSUB_CODEX_BIN, or use --no-codex-wake.");
+                    return 1;
+                }
+
+                wakeup = new CodexWakeup(thread!, binary);
+                Console.Error.WriteLine("ghsub: codex wake enabled for thread " + thread + " via " + binary);
+            }
+        }
+
         using var cancellation = new CancellationTokenSource();
         Console.CancelKeyPress += (_, eventArgs) =>
         {
@@ -94,8 +123,29 @@ public static class Program
     {
         string? sessionId = null;
         string? stateRoot = null;
+        string? codexThread = null;
+        string? codexBin = null;
+        var noCodexWake = false;
         for (var i = 1; i < args.Length; i++)
         {
+            if (args[i] == "--no-codex-wake")
+            {
+                noCodexWake = true;
+                continue;
+            }
+
+            if (args[i] == "--codex-thread" && i + 1 < args.Length)
+            {
+                codexThread = args[++i];
+                continue;
+            }
+
+            if (args[i] == "--codex-bin" && i + 1 < args.Length)
+            {
+                codexBin = args[++i];
+                continue;
+            }
+
             if (args[i] is "-h" or "--help")
             {
                 return Usage(error: false);
@@ -145,7 +195,8 @@ public static class Program
             Console.Out,
             Console.Error,
             TimeSpan.FromSeconds(1),
-            cancellation.Token);
+            cancellation.Token,
+            wakeup);
     }
 
     private static int Status()
@@ -178,7 +229,7 @@ public static class Program
     {
         var writer = error ? Console.Error : Console.Out;
         writer.WriteLine("ghsub mcp");
-        writer.WriteLine("ghsub watch --session <id> [--state <dir>]");
+        writer.WriteLine("ghsub watch --session <id> [--state <dir>] [--codex-thread <id>] [--codex-bin <path>] [--no-codex-wake]");
         writer.WriteLine("ghsub status");
         writer.WriteLine("ghsub doctor");
         writer.WriteLine("ghsub setup [--mcp-config <file>] [--skill-dir <dir>] [--dry-run]");
