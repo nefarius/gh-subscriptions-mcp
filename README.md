@@ -130,6 +130,10 @@ ghsub doctor
 ghsub setup [--mcp-config <file>] [--skill-dir <dir>] [--dry-run]
 ```
 
+### Codex Desktop
+
+Codex Desktop cannot match background output, so `ghsub watch` wakes the chat itself. When `CODEX_THREAD_ID` is set (or `--codex-thread <id>` is given), it runs `codex queue --thread <id> --message <text>` for each batch of unacknowledged events. The message holds only the session id, event kinds, and `evt_` ids, never GitHub text. The watcher advances past events only after the queue call succeeds, retrying with backoff (2s to 10s), and skips events already acknowledged. Find the binary with `--codex-bin`, `GHSUB_CODEX_BIN`, the parent Codex process, `PATH`, or the Desktop install; use `--no-codex-wake` to turn this off. The watcher needs write access to `$CODEX_HOME`.
+
 `subscribe` returns `watchCommand` for the host shell: bash on Linux, PowerShell on Windows. Command Prompt does not parse the Windows command. `ghsub mcp` speaks newline-delimited JSON-RPC and Content-Length framing. Logs go to stderr. `ghsub watch` prints:
 
 ```text
