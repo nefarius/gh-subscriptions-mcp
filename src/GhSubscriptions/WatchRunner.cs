@@ -298,8 +298,18 @@ public static class WatchRunner
         if (delivery.Sink is not null && batch.Count > 0)
         {
             // Acknowledged events were handled already, so a restart or duplicate never wakes the chat for them.
-            var acknowledged = store.ReadAcknowledgedIds(sessionId);
-            var unread = batch.Where(item => !acknowledged.Contains(item.Id)).ToArray();
+            IReadOnlySet<string>? acknowledged = null;
+            try
+            {
+                acknowledged = store.ReadAcknowledgedIds(sessionId);
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                // Unknown acknowledgment state must not trigger a wake, but must not stall stdout delivery either.
+                stderr.WriteLine("ghsub: cannot read acknowledgments, skipping wake-up: " + ex.Message);
+            }
+
+            var unread = acknowledged is null ? [] : batch.Where(item => !acknowledged.Contains(item.Id)).ToArray();
             if (unread.Length > 0)
             {
                 if (DateTimeOffset.UtcNow < delivery.RetryAt)
