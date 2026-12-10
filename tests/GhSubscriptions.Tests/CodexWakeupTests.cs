@@ -131,6 +131,27 @@ public sealed class CodexWakeupTests
         Assert.Contains("and 5 more", message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task UnreadableAcknowledgmentsKeepWakePendingAndReportUndelivered()
+    {
+        var (root, _) = Seed("ses_d", "evt_1");
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "sessions", "ses_d.ack.json"), "{not json");
+            var sink = new FakeSink();
+            var stdout = new StringWriter();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var code = await WatchRunner.RunAsync(root, "ses_d", stdout, new StringWriter(), TimeSpan.FromMilliseconds(20), cts.Token, sink, TimeSpan.FromMilliseconds(5));
+            Assert.Equal(4, code);
+            Assert.Empty(sink.Calls);
+            Assert.Single(stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("019e-abc", true)]
     [InlineData("", false)]

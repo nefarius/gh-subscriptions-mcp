@@ -219,6 +219,14 @@ public static class WatchRunner
         public DateTimeOffset RetryAt { get; set; }
     }
 
+    private static void RecordFailure(Delivery delivery)
+    {
+        delivery.Failures++;
+        delivery.Pending = true;
+        var backoff = TimeSpan.FromTicks(Math.Min(delivery.RetryBase.Ticks * (1L << Math.Min(delivery.Failures - 1, 8)), delivery.RetryBase.Ticks * 5));
+        delivery.RetryAt = DateTimeOffset.UtcNow + backoff;
+    }
+
     private static async Task<long> EmitAsync(
         StateStore store,
         string eventsPath,
@@ -298,36 +306,35 @@ public static class WatchRunner
         if (delivery.Sink is not null && batch.Count > 0)
         {
             // Acknowledged events were handled already, so a restart or duplicate never wakes the chat for them.
-            IReadOnlySet<string>? acknowledged = null;
+            IReadOnlySet<string> acknowledged;
+            if (DateTimeOffset.UtcNow < delivery.RetryAt)
+            {
+                delivery.Pending = true;
+                return offset;
+            }
+
             try
             {
                 acknowledged = store.ReadAcknowledgedIds(sessionId);
             }
             catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException)
             {
-                // Unknown acknowledgment state must not trigger a wake, but must not stall stdout delivery either.
-                stderr.WriteLine("ghsub: cannot read acknowledgments, skipping wake-up: " + ex.Message);
+                // Unknown acknowledgment state must not wake, but the batch stays pending and is retried.
+                RecordFailure(delivery);
+                stderr.WriteLine("ghsub: cannot read acknowledgments, will retry: " + ex.Message);
+                return offset;
             }
 
-            var unread = acknowledged is null ? [] : batch.Where(item => !acknowledged.Contains(item.Id)).ToArray();
+            var unread = batch.Where(item => !acknowledged.Contains(item.Id)).ToArray();
             if (unread.Length > 0)
             {
-                if (DateTimeOffset.UtcNow < delivery.RetryAt)
-                {
-                    delivery.Pending = true;
-                    return offset;
-                }
-
                 try
                 {
                     await delivery.Sink.WakeAsync(sessionId, unread, cancellationToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
-                    delivery.Failures++;
-                    delivery.Pending = true;
-                    var backoff = TimeSpan.FromTicks(Math.Min(delivery.RetryBase.Ticks * (1L << Math.Min(delivery.Failures - 1, 8)), delivery.RetryBase.Ticks * 5));
-                    delivery.RetryAt = DateTimeOffset.UtcNow + backoff;
+                    RecordFailure(delivery);
                     stderr.WriteLine("ghsub: wake-up failed, will retry: " + ex.Message);
                     return offset;
                 }
