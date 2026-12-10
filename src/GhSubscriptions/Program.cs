@@ -162,24 +162,38 @@ public static class Program
                 : codexThread;
             if (!string.IsNullOrWhiteSpace(thread) || !string.IsNullOrWhiteSpace(codexBin))
             {
-                if (!CodexWakeup.IsValidThreadId(thread))
+                // Only the inherited environment activated it: stay a plain stdout watcher if setup is unusable.
+                var explicitRequest = !string.IsNullOrWhiteSpace(codexThread) || !string.IsNullOrWhiteSpace(codexBin);
+                var valid = CodexWakeup.IsValidThreadId(thread);
+                if (!valid)
                 {
                     Console.Error.WriteLine("ghsub: codex wake needs a valid thread id (--codex-thread or CODEX_THREAD_ID).");
-                    return 1;
+                    if (explicitRequest)
+                    {
+                        return 1;
+                    }
                 }
 
-                var binary = CodexWakeup.ResolveBinary(
-                    codexBin,
-                    Environment.GetEnvironmentVariable(CodexWakeup.BinaryEnvironmentVariable),
-                    Environment.GetEnvironmentVariable("PATH"));
-                if (binary is null)
+                var binary = valid
+                    ? CodexWakeup.ResolveBinary(
+                        codexBin,
+                        Environment.GetEnvironmentVariable(CodexWakeup.BinaryEnvironmentVariable),
+                        Environment.GetEnvironmentVariable("PATH"))
+                    : null;
+                if (valid && binary is null)
                 {
                     Console.Error.WriteLine("ghsub: cannot find the codex binary; pass --codex-bin, set GHSUB_CODEX_BIN, or use --no-codex-wake.");
-                    return 1;
+                    if (explicitRequest)
+                    {
+                        return 1;
+                    }
                 }
 
-                wakeup = new CodexWakeup(thread!, binary);
-                Console.Error.WriteLine("ghsub: codex wake enabled for thread " + thread + " via " + binary);
+                if (binary is not null)
+                {
+                    wakeup = new CodexWakeup(thread!, binary);
+                    Console.Error.WriteLine("ghsub: codex wake enabled for thread " + thread + " via " + binary);
+                }
             }
         }
 
