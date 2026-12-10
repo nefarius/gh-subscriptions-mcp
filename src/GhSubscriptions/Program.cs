@@ -40,35 +40,6 @@ public static class Program
     {
         var store = new StateStore(StatePaths.Resolve());
         var poller = new Poller(store, new GitHubApi(new HttpClient(), new TokenProvider()));
-        IWakeupSink? wakeup = null;
-        if (!noCodexWake)
-        {
-            var thread = string.IsNullOrWhiteSpace(codexThread)
-                ? Environment.GetEnvironmentVariable(CodexWakeup.ThreadEnvironmentVariable)
-                : codexThread;
-            if (!string.IsNullOrWhiteSpace(thread) || !string.IsNullOrWhiteSpace(codexBin))
-            {
-                if (!CodexWakeup.IsValidThreadId(thread))
-                {
-                    Console.Error.WriteLine("ghsub: codex wake needs a valid thread id (--codex-thread or CODEX_THREAD_ID).");
-                    return 1;
-                }
-
-                var binary = CodexWakeup.ResolveBinary(
-                    codexBin,
-                    Environment.GetEnvironmentVariable(CodexWakeup.BinaryEnvironmentVariable),
-                    Environment.GetEnvironmentVariable("PATH"));
-                if (binary is null)
-                {
-                    Console.Error.WriteLine("ghsub: cannot find the codex binary; pass --codex-bin, set GHSUB_CODEX_BIN, or use --no-codex-wake.");
-                    return 1;
-                }
-
-                wakeup = new CodexWakeup(thread!, binary);
-                Console.Error.WriteLine("ghsub: codex wake enabled for thread " + thread + " via " + binary);
-            }
-        }
-
         using var cancellation = new CancellationTokenSource();
         Console.CancelKeyPress += (_, eventArgs) =>
         {
@@ -181,6 +152,35 @@ public static class Program
         if (string.IsNullOrWhiteSpace(sessionId))
         {
             return Usage(error: true);
+        }
+
+        IWakeupSink? wakeup = null;
+        if (!noCodexWake)
+        {
+            var thread = string.IsNullOrWhiteSpace(codexThread)
+                ? Environment.GetEnvironmentVariable(CodexWakeup.ThreadEnvironmentVariable)
+                : codexThread;
+            if (!string.IsNullOrWhiteSpace(thread) || !string.IsNullOrWhiteSpace(codexBin))
+            {
+                if (!CodexWakeup.IsValidThreadId(thread))
+                {
+                    Console.Error.WriteLine("ghsub: codex wake needs a valid thread id (--codex-thread or CODEX_THREAD_ID).");
+                    return 1;
+                }
+
+                var binary = CodexWakeup.ResolveBinary(
+                    codexBin,
+                    Environment.GetEnvironmentVariable(CodexWakeup.BinaryEnvironmentVariable),
+                    Environment.GetEnvironmentVariable("PATH"));
+                if (binary is null)
+                {
+                    Console.Error.WriteLine("ghsub: cannot find the codex binary; pass --codex-bin, set GHSUB_CODEX_BIN, or use --no-codex-wake.");
+                    return 1;
+                }
+
+                wakeup = new CodexWakeup(thread!, binary);
+                Console.Error.WriteLine("ghsub: codex wake enabled for thread " + thread + " via " + binary);
+            }
         }
 
         using var cancellation = new CancellationTokenSource();
