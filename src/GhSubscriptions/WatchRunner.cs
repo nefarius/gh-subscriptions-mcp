@@ -129,7 +129,7 @@ public static class WatchRunner
                     var late = await EmitAsync(store, eventsPath, drained, offsetPath, sessionId, stdout, stderr, delivery, cancellationToken);
                     var emitted = late != offset;
                     offset = late;
-                    // A wake-up that failed is retried a few times so a closing event is not lost silently.
+                    // A wake-up that failed is retried for about ten minutes, long enough for a Codex restart to bring the queue back, so a closing event is not lost silently.
                     var undelivered = delivery.Pending && delivery.Failures < MaxClosingFailures;
                     if (active || emitted || undelivered)
                     {
@@ -202,7 +202,7 @@ public static class WatchRunner
         return ex.HResult == (OperatingSystem.IsMacOS() ? 35 : 11);
     }
 
-    private const int MaxClosingFailures = 5;
+    private const int MaxClosingFailures = 60; // about ten minutes at the 10 second backoff cap
 
     private sealed class Delivery(IWakeupSink? sink, TimeSpan retryBase)
     {
