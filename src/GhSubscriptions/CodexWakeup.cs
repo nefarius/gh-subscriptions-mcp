@@ -72,6 +72,12 @@ public sealed class CodexWakeup : IWakeupSink
         var name = OperatingSystem.IsWindows() ? "codex.exe" : "codex";
         foreach (var directory in (pathVariable ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
+            // Relative entries resolve against the current directory, which may be an untrusted workspace.
+            if (!Path.IsPathRooted(directory))
+            {
+                continue;
+            }
+
             var path = Path.Combine(directory, name);
             if (File.Exists(path))
             {
