@@ -73,7 +73,7 @@ public sealed class CodexWakeup : IWakeupSink
         foreach (var directory in (pathVariable ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
             // Relative entries resolve against the current directory, which may be an untrusted workspace.
-            if (!Path.IsPathRooted(directory))
+            if (!Path.IsPathFullyQualified(directory))
             {
                 continue;
             }
