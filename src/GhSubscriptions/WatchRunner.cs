@@ -173,6 +173,8 @@ public static class WatchRunner
                     return 0;
                 }
 
+                // Active again: a later closing starts its own grace period.
+                delivery.ClosingSince = null;
                 try
                 {
                     await signal.WaitAsync(pollInterval, cancellationToken);
