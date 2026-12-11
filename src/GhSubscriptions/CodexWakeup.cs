@@ -185,6 +185,9 @@ public sealed class CodexWakeup : IWakeupSink
             var drained = Task.WhenAll(stdout, stderr);
             if (await Task.WhenAny(drained, Task.Delay(TimeSpan.FromSeconds(2), timeout.Token)) != drained)
             {
+                // Release the pending reads so repeated wake-ups do not accumulate open pipe readers.
+                timeout.Cancel();
+                _ = drained.ContinueWith(static task => _ = task.Exception, TaskScheduler.Default);
                 return (process.ExitCode, "");
             }
 
