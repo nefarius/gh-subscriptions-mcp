@@ -191,8 +191,21 @@ public static class Program
 
                 if (binary is not null)
                 {
-                    wakeup = new CodexWakeup(thread!, binary);
-                    Console.Error.WriteLine("ghsub: codex wake enabled for thread " + thread + " via " + binary);
+                    var candidate = new CodexWakeup(thread!, binary);
+                    var problem = await candidate.VerifyAsync(CancellationToken.None);
+                    if (problem is null)
+                    {
+                        wakeup = candidate;
+                        Console.Error.WriteLine("ghsub: codex wake enabled for thread " + thread + " via " + binary);
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine("ghsub: codex wake unavailable: " + problem + "; use --no-codex-wake or --codex-bin.");
+                        if (explicitRequest)
+                        {
+                            return 1;
+                        }
+                    }
                 }
             }
         }

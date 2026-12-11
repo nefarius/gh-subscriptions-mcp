@@ -112,6 +112,54 @@ public sealed class CodexWakeup : IWakeupSink
         return builder.ToString();
     }
 
+    // Confirms the binary understands `queue` before the watcher claims wake-ups work. Returns an error or null.
+    public async Task<string?> VerifyAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var process = new Process();
+            process.StartInfo = new ProcessStartInfo
+            {
+                FileName = _binary,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                RedirectStandardInput = true,
+                UseShellExecute = false
+            };
+            process.StartInfo.ArgumentList.Add("queue");
+            process.StartInfo.ArgumentList.Add("--help");
+            process.Start();
+            process.StandardInput.Close();
+            var output = Task.WhenAll(process.StandardOutput.ReadToEndAsync(CancellationToken.None), process.StandardError.ReadToEndAsync(CancellationToken.None));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(Timeout);
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                catch (Exception)
+                {
+                    // Already gone.
+                }
+
+                return "codex queue --help timed out";
+            }
+
+            await output;
+            return process.ExitCode == 0 ? null : "this codex binary has no working 'queue' command (exit " + process.ExitCode.ToString(CultureInfo.InvariantCulture) + ")";
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
+        {
+            return "cannot run " + _binary + ": " + ex.Message;
+        }
+    }
+
     public async Task WakeAsync(string sessionId, IReadOnlyList<StoredEvent> events, CancellationToken cancellationToken)
     {
         using var process = new Process();
