@@ -181,7 +181,13 @@ public sealed class CodexWakeup : IWakeupSink
             var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
             var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
             await process.WaitForExitAsync(timeout.Token);
-            await stdout;
+            // A grandchild may keep a pipe open after the process exited; the exit code is the result then.
+            var drained = Task.WhenAll(stdout, stderr);
+            if (await Task.WhenAny(drained, Task.Delay(TimeSpan.FromSeconds(2), timeout.Token)) != drained)
+            {
+                return (process.ExitCode, "");
+            }
+
             return (process.ExitCode, await stderr);
         }
         catch (OperationCanceledException)
