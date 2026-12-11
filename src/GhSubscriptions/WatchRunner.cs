@@ -354,6 +354,8 @@ public static class WatchRunner
         delivery.Failures = 0;
         var next = offset + Encoding.UTF8.GetByteCount(complete);
         WriteOffset(offsetPath, next);
+        // Everything printed so far is committed and cannot be replayed, so the duplicate guard can start over.
+        delivery.Printed.Clear();
         return next;
     }
 
