@@ -130,7 +130,18 @@ public static class WatchRunner
                     var emitted = late != offset;
                     offset = late;
                     // A wake-up that failed is retried for about ten minutes, long enough for a Codex restart to bring the queue back, so a closing event is not lost silently.
-                    var undelivered = delivery.Pending && delivery.Failures < MaxClosingFailures;
+                    // The grace period runs from entering the closing state, not from the first failure while active.
+                    if (active || emitted)
+                    {
+                        delivery.ClosingSince = null;
+                    }
+                    else
+                    {
+                        delivery.ClosingSince ??= DateTimeOffset.UtcNow;
+                    }
+
+                    var undelivered = delivery.Pending && !active && !emitted
+                        && DateTimeOffset.UtcNow - delivery.ClosingSince < delivery.ClosingBudget;
                     if (active || emitted || undelivered)
                     {
                         File.Delete(retiring);
@@ -202,8 +213,6 @@ public static class WatchRunner
         return ex.HResult == (OperatingSystem.IsMacOS() ? 35 : 11);
     }
 
-    private const int MaxClosingFailures = 60; // about ten minutes at the 10 second backoff cap
-
     private sealed class Delivery(IWakeupSink? sink, TimeSpan retryBase)
     {
         public IWakeupSink? Sink { get; } = sink;
@@ -215,6 +224,11 @@ public static class WatchRunner
         public bool Pending { get; set; }
 
         public int Failures { get; set; }
+
+        public DateTimeOffset? ClosingSince { get; set; }
+
+        // Ten minutes at the default 2 second retry base.
+        public TimeSpan ClosingBudget => RetryBase * 300;
 
         public DateTimeOffset RetryAt { get; set; }
     }
