@@ -307,12 +307,6 @@ public static class WatchRunner
         {
             // Acknowledged events were handled already, so a restart or duplicate never wakes the chat for them.
             IReadOnlySet<string> acknowledged;
-            if (DateTimeOffset.UtcNow < delivery.RetryAt)
-            {
-                delivery.Pending = true;
-                return offset;
-            }
-
             try
             {
                 acknowledged = store.ReadAcknowledgedIds(sessionId);
@@ -320,14 +314,25 @@ public static class WatchRunner
             catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException)
             {
                 // Unknown acknowledgment state must not wake, but the batch stays pending and is retried.
-                RecordFailure(delivery);
-                stderr.WriteLine("ghsub: cannot read acknowledgments, will retry: " + ex.Message);
+                delivery.Pending = true;
+                if (DateTimeOffset.UtcNow >= delivery.RetryAt)
+                {
+                    RecordFailure(delivery);
+                    stderr.WriteLine("ghsub: cannot read acknowledgments, will retry: " + ex.Message);
+                }
+
                 return offset;
             }
 
             var unread = batch.Where(item => !acknowledged.Contains(item.Id)).ToArray();
             if (unread.Length > 0)
             {
+                if (DateTimeOffset.UtcNow < delivery.RetryAt)
+                {
+                    delivery.Pending = true;
+                    return offset;
+                }
+
                 try
                 {
                     await delivery.Sink.WakeAsync(sessionId, unread, cancellationToken);
