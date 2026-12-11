@@ -117,50 +117,32 @@ public sealed class CodexWakeup : IWakeupSink
     {
         try
         {
-            using var process = new Process();
-            process.StartInfo = new ProcessStartInfo
-            {
-                FileName = _binary,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                RedirectStandardInput = true,
-                UseShellExecute = false
-            };
-            process.StartInfo.ArgumentList.Add("queue");
-            process.StartInfo.ArgumentList.Add("--help");
-            process.Start();
-            process.StandardInput.Close();
-            var output = Task.WhenAll(process.StandardOutput.ReadToEndAsync(CancellationToken.None), process.StandardError.ReadToEndAsync(CancellationToken.None));
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(Timeout);
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                try
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-                catch (Exception)
-                {
-                    // Already gone.
-                }
-
-                return "codex queue --help timed out";
-            }
-
-            await output;
-            return process.ExitCode == 0 ? null : "this codex binary has no working 'queue' command (exit " + process.ExitCode.ToString(CultureInfo.InvariantCulture) + ")";
+            var (exitCode, _) = await RunAsync(["queue", "--help"], cancellationToken);
+            return exitCode == 0 ? null : "this codex binary has no working 'queue' command (exit " + exitCode.ToString(CultureInfo.InvariantCulture) + ")";
         }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
+        catch (Exception ex) when (ex is IOException or TimeoutException)
         {
-            return "cannot run " + _binary + ": " + ex.Message;
+            return ex.Message;
         }
     }
 
     public async Task WakeAsync(string sessionId, IReadOnlyList<StoredEvent> events, CancellationToken cancellationToken)
+    {
+        var arguments = new List<string> { "queue", "--thread", _threadId, "--message", BuildMessage(sessionId, events) };
+        if (DaemonSocketExists())
+        {
+            arguments.Add("--resume");
+        }
+
+        var (exitCode, stderr) = await RunAsync(arguments, cancellationToken);
+        if (exitCode != 0)
+        {
+            throw new IOException("codex queue exited " + exitCode.ToString(CultureInfo.InvariantCulture) + ": " + stderr.Trim());
+        }
+    }
+
+    // One deadline covers the exit and the output drain, so a child that keeps a pipe open cannot hang the watcher.
+    private async Task<(int ExitCode, string Stderr)> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
         using var process = new Process();
         process.StartInfo = new ProcessStartInfo
@@ -171,14 +153,15 @@ public sealed class CodexWakeup : IWakeupSink
             RedirectStandardInput = true,
             UseShellExecute = false
         };
-        process.StartInfo.ArgumentList.Add("queue");
-        process.StartInfo.ArgumentList.Add("--thread");
-        process.StartInfo.ArgumentList.Add(_threadId);
-        process.StartInfo.ArgumentList.Add("--message");
-        process.StartInfo.ArgumentList.Add(BuildMessage(sessionId, events));
-        if (DaemonSocketExists())
+        foreach (var argument in arguments)
         {
-            process.StartInfo.ArgumentList.Add("--resume");
+            process.StartInfo.ArgumentList.Add(argument);
+        }
+
+        // Codex does not need GitHub credentials, so the child never receives them.
+        foreach (var name in new[] { "GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN" })
+        {
+            process.StartInfo.Environment.Remove(name);
         }
 
         try
@@ -191,13 +174,15 @@ public sealed class CodexWakeup : IWakeupSink
         }
 
         process.StandardInput.Close();
-        var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
-        var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(Timeout);
         try
         {
+            var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
             await process.WaitForExitAsync(timeout.Token);
+            await stdout;
+            return (process.ExitCode, await stderr);
         }
         catch (OperationCanceledException)
         {
@@ -211,13 +196,7 @@ public sealed class CodexWakeup : IWakeupSink
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            throw new TimeoutException("codex queue timed out.");
-        }
-
-        await Task.WhenAll(stdout, stderr);
-        if (process.ExitCode != 0)
-        {
-            throw new IOException("codex queue exited " + process.ExitCode.ToString(CultureInfo.InvariantCulture) + ": " + (await stderr).Trim());
+            throw new TimeoutException("codex timed out.");
         }
     }
 
