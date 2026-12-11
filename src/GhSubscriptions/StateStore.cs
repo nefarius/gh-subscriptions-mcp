@@ -345,6 +345,11 @@ public sealed class StateStore
         });
     }
 
+    public IReadOnlySet<string> ReadAcknowledgedIds(string sessionId)
+    {
+        return WithLock(() => LoadAck(sessionId).Ids.ToHashSet(StringComparer.Ordinal));
+    }
+
     public int UnreadCount(string sessionId, string subscriptionId)
     {
         return WithLock(() => UnreadLocked(sessionId).Count(item => item.SubscriptionId == subscriptionId));

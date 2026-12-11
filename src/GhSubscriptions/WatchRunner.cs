@@ -14,8 +14,11 @@ public static class WatchRunner
         TextWriter stdout,
         TextWriter stderr,
         TimeSpan pollInterval,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IWakeupSink? wakeup = null,
+        TimeSpan? retryBase = null)
     {
+        var delivery = new Delivery(wakeup, retryBase ?? TimeSpan.FromSeconds(2));
         if (!Rules.IsSession(sessionId))
         {
             stderr.WriteLine("session id must be 3-64 letters, digits, '_' or '-'.");
@@ -113,29 +116,65 @@ public static class WatchRunner
 
             while (!cancellationToken.IsCancellationRequested)
             {
-                offset = Emit(eventsPath, offset, offsetPath, sessionId, stdout, stderr);
+                offset = await EmitAsync(store, eventsPath, offset, offsetPath, sessionId, stdout, stderr, delivery, cancellationToken);
                 if (!store.HasActive(sessionId, DateTimeOffset.UtcNow))
                 {
                     // Announce the exit first, so a watcher started from here on is told to retry.
                     var retiring = store.RetiringPath(sessionId);
                     File.WriteAllText(retiring, "");
-                    var drained = Emit(eventsPath, offset, offsetPath, sessionId, stdout, stderr);
+                    var drained = await EmitAsync(store, eventsPath, offset, offsetPath, sessionId, stdout, stderr, delivery, cancellationToken);
                     var active = store.HasActive(sessionId, DateTimeOffset.UtcNow);
                     // Drain again after the check: a result that closed a subscription meanwhile, or one the check
                     // itself recovered from the journal, is already in the log and must still wake the chat.
-                    var late = Emit(eventsPath, drained, offsetPath, sessionId, stdout, stderr);
+                    var late = await EmitAsync(store, eventsPath, drained, offsetPath, sessionId, stdout, stderr, delivery, cancellationToken);
                     var emitted = late != offset;
                     offset = late;
+                    // A wake-up that failed is retried for about ten minutes, long enough for a Codex restart to bring the queue back, so a closing event is not lost silently.
+                    // The grace period runs from entering the closing state, not from the first failure while active.
                     if (active || emitted)
                     {
+                        delivery.ClosingSince = null;
+                    }
+                    else
+                    {
+                        delivery.ClosingSince ??= DateTimeOffset.UtcNow;
+                    }
+
+                    var undelivered = delivery.Pending && !active && !emitted
+                        && DateTimeOffset.UtcNow - delivery.ClosingSince < delivery.ClosingBudget;
+                    if (active || emitted || undelivered)
+                    {
                         File.Delete(retiring);
+                        if (!active && !emitted)
+                        {
+                            // Only a failed wake-up keeps us here: wait for the retry deadline instead of spinning.
+                            var wait = delivery.RetryAt - DateTimeOffset.UtcNow;
+                            try
+                            {
+                                await signal.WaitAsync(wait > pollInterval ? wait : pollInterval, cancellationToken);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                break;
+                            }
+                        }
+
                         continue;
                     }
 
                     Retire(ref lockStream, sessionId, retiring);
+                    if (delivery.Pending)
+                    {
+                        // Distinct from a clean exit 0, so a caller that sees the exit knows events are unread.
+                        stderr.WriteLine("ghsub: could not deliver the wake-up for session " + sessionId + "; events are unread, call read_events.");
+                        return 4;
+                    }
+
                     return 0;
                 }
 
+                // Active again: a later closing starts its own grace period.
+                delivery.ClosingSince = null;
                 try
                 {
                     await signal.WaitAsync(pollInterval, cancellationToken);
@@ -176,13 +215,44 @@ public static class WatchRunner
         return ex.HResult == (OperatingSystem.IsMacOS() ? 35 : 11);
     }
 
-    private static long Emit(
+    private sealed class Delivery(IWakeupSink? sink, TimeSpan retryBase)
+    {
+        public IWakeupSink? Sink { get; } = sink;
+
+        public TimeSpan RetryBase { get; } = retryBase;
+
+        public HashSet<string> Printed { get; } = new(StringComparer.Ordinal);
+
+        public bool Pending { get; set; }
+
+        public int Failures { get; set; }
+
+        public DateTimeOffset? ClosingSince { get; set; }
+
+        // Ten minutes at the default 2 second retry base.
+        public TimeSpan ClosingBudget => RetryBase * 300;
+
+        public DateTimeOffset RetryAt { get; set; }
+    }
+
+    private static void RecordFailure(Delivery delivery)
+    {
+        delivery.Failures++;
+        delivery.Pending = true;
+        var backoff = TimeSpan.FromTicks(Math.Min(delivery.RetryBase.Ticks * (1L << Math.Min(delivery.Failures - 1, 8)), delivery.RetryBase.Ticks * 5));
+        delivery.RetryAt = DateTimeOffset.UtcNow + backoff;
+    }
+
+    private static async Task<long> EmitAsync(
+        StateStore store,
         string eventsPath,
         long offset,
         string offsetPath,
         string sessionId,
         TextWriter stdout,
-        TextWriter stderr)
+        TextWriter stderr,
+        Delivery delivery,
+        CancellationToken cancellationToken)
     {
         if (!File.Exists(eventsPath))
         {
@@ -211,6 +281,7 @@ public static class WatchRunner
         }
 
         var complete = text[..(lastNewline + 1)];
+        var batch = new List<StoredEvent>();
         foreach (var raw in complete.Split('\n'))
         {
             var line = raw.TrimEnd('\r');
@@ -223,6 +294,12 @@ public static class WatchRunner
             {
                 var item = JsonSerializer.Deserialize(line, AppJsonContext.Default.StoredEvent);
                 if (item is null)
+                {
+                    continue;
+                }
+
+                batch.Add(item);
+                if (!delivery.Printed.Add(item.Id))
                 {
                     continue;
                 }
@@ -242,8 +319,59 @@ public static class WatchRunner
         }
 
         stdout.Flush();
+        if (delivery.Sink is not null && batch.Count > 0)
+        {
+            // Acknowledged events were handled already, so a restart or duplicate never wakes the chat for them.
+            IReadOnlySet<string> acknowledged;
+            try
+            {
+                acknowledged = store.ReadAcknowledgedIds(sessionId);
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                // Unknown acknowledgment state must not wake, but the batch stays pending and is retried.
+                delivery.Pending = true;
+                if (DateTimeOffset.UtcNow >= delivery.RetryAt)
+                {
+                    RecordFailure(delivery);
+                    stderr.WriteLine("ghsub: cannot read acknowledgments, will retry: " + ex.Message);
+                }
+
+                return offset;
+            }
+
+            var unread = batch.Where(item => !acknowledged.Contains(item.Id)).ToArray();
+            if (unread.Length > 0)
+            {
+                if (DateTimeOffset.UtcNow < delivery.RetryAt)
+                {
+                    delivery.Pending = true;
+                    return offset;
+                }
+
+                try
+                {
+                    await delivery.Sink.WakeAsync(sessionId, unread, cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    RecordFailure(delivery);
+                    stderr.WriteLine("ghsub: wake-up failed, will retry: " + ex.Message);
+                    return offset;
+                }
+                catch (OperationCanceledException)
+                {
+                    return offset;
+                }
+            }
+        }
+
+        delivery.Pending = false;
+        delivery.Failures = 0;
         var next = offset + Encoding.UTF8.GetByteCount(complete);
         WriteOffset(offsetPath, next);
+        // Everything printed so far is committed and cannot be replayed, so the duplicate guard can start over.
+        delivery.Printed.Clear();
         return next;
     }
 
